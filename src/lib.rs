@@ -41,8 +41,9 @@ pub mod renderer;
 mod resources;
 pub use browsing::{
     AuthRequest, AuthResponder, BrowseProps, DialogKind, DialogRequest, DialogResponder,
-    DownloadEvent, DownloadRequest, DownloadResponder, LoadError, LoadErrorKind, RendererGone,
-    UserAgent, cancel_download, download_support, host_trusted, open_download, present_dialog,
+    DownloadEvent, DownloadRequest, DownloadResponder, FileChooserRequest, FileChooserResponder,
+    LoadError, LoadErrorKind, RendererGone, UserAgent, cancel_download, download_support,
+    file_chooser_support, host_trusted, open_download, present_dialog, present_file_chooser,
     remove_download, sanitize_file_name, trust_host, unused_path,
 };
 pub use content::{
@@ -1918,6 +1919,21 @@ impl WebView {
     /// Without this the sign-in is canceled and the server's "unauthorized" page loads.
     pub fn on_auth(mut self, f: impl Fn(AuthRequest, AuthResponder) + 'static) -> Self {
         self.browse.auth = Some(Rc::new(f));
+        self
+    }
+    /// Answer a page's `<input type=file>` with files of the app's own, or decide what the
+    /// user picks from. The page waits for the responder. A handler takes every file input in
+    /// the view: the engine's own chooser no longer shows, and a handler calls
+    /// [`present_file_chooser`] for the requests it leaves to the user.
+    ///
+    /// Without a handler the view shows the engine's chooser, or Day's file picker where the
+    /// engine has none (`WebKit` on macOS, and Android). The handler is asked on every backend
+    /// except the web, and on iOS from 18.4; see [`file_chooser_support`].
+    pub fn on_file_chooser(
+        mut self,
+        f: impl Fn(FileChooserRequest, FileChooserResponder) + 'static,
+    ) -> Self {
+        self.browse.file_chooser = Some(Rc::new(f));
         self
     }
     /// Take the files the engine offers to save rather than show. The handler names where a

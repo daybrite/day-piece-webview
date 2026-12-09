@@ -49,6 +49,13 @@ fn make(_backend: &mut ArkUi, p: &WebProps, id: NodeId) -> AHandle {
     } else {
         props
     };
+    // An app that answers file inputs itself (`WebView::on_file_chooser`) says so with its own
+    // marker; without it ArkWeb shows its own chooser.
+    let props = if p.browse.files {
+        format!("day-files{}{props}", super::SEP)
+    } else {
+        props
+    };
     let props = if let Some(labels) = &p.tabs {
         format!(
             "day-tabs{SEP}{}{SEP}{}{SEP}{props}",
@@ -155,6 +162,12 @@ fn update(_backend: &mut ArkUi, h: &AHandle, patch: &WebPatch) {
         );
         return;
     }
+    // The app's answer to a file input (the only question this backend asks): the question's id
+    // in front of the front-end's answer JSON, which the ArkTS side reads.
+    if let WebPatch::PromptAnswer { id, answer } = patch {
+        piece::update(h, "files", &format!("{id}{}{answer}", super::SEP));
+        return;
+    }
     let (cmd, arg) = match patch {
         WebPatch::Load(u) => ("load", u.as_str()),
         WebPatch::Back => ("back", ""),
@@ -167,12 +180,11 @@ fn update(_backend: &mut ArkUi, h: &AHandle, patch: &WebPatch) {
         | WebPatch::Zoom(_)
         | WebPatch::DesktopMode(_)
         | WebPatch::JavaScript(_)
-        | WebPatch::ScriptReply { .. } => return,
+        | WebPatch::ScriptReply { .. }
+        | WebPatch::PromptAnswer { .. } => return,
         // WebKit's rule lists; ArkWeb filters through `request_filter`, and denies capture
         // devices to pages by default.
-        WebPatch::ContentRules(_)
-        | WebPatch::MediaDecision { .. }
-        | WebPatch::PromptAnswer { .. } => return,
+        WebPatch::ContentRules(_) | WebPatch::MediaDecision { .. } => return,
         // No retained views: a fresh view reports as its first load proceeds.
         WebPatch::ReportState => return,
     };

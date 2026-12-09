@@ -55,7 +55,8 @@ pub(crate) enum PromptReport {
         #[serde(default)]
         failures: u32,
     },
-    /// `<input type=file>` on an engine with no chooser of its own (Android).
+    /// `<input type=file>`, from an engine with no chooser of its own (Android, and `WebKit`
+    /// on macOS) or from one whose chooser the app replaces (`WebView::on_file_chooser`).
     Files {
         id: u64,
         #[serde(default)]
@@ -104,7 +105,7 @@ pub(crate) enum Notice {
 /// A prompt as an event, for the arms that emit from Rust.
 #[allow(
     dead_code,
-    reason = "only the Apple arms emit prompts from Rust; the others emit from Java, C++ or JS"
+    reason = "the Apple, GTK, Qt and Windows arms emit prompts from Rust; the others emit from Java or JS"
 )]
 pub(crate) fn prompt_event(report: &PromptReport) -> day_spec::Event {
     day_spec::Event::Custom {
@@ -150,7 +151,7 @@ impl Answer {
     /// Read an answer a backend received; anything unreadable cancels.
     #[allow(
         dead_code,
-        reason = "only the Apple arms read an answer in Rust; the others read it in Java, C++ or JS"
+        reason = "the Apple, GTK, Qt and Windows arms read an answer in Rust; the others read it in Java or JS"
     )]
     pub(crate) fn parse(json: &str) -> Answer {
         serde_json::from_str(json).unwrap_or_default()
@@ -391,34 +392,99 @@ pub(crate) fn accept_extensions(accept: &[String]) -> Vec<&'static str> {
     out
 }
 
-/// Show Day's file picker for a page's `<input type=file>` and answer with what was picked.
-fn choose_files(accept: Vec<String>, multiple: bool, mut reply: Reply) {
-    let extensions = accept_extensions(&accept);
+/// A page's `<input type=file>` asking for files ([`crate::WebView::on_file_chooser`]). The
+/// page waits until the [`FileChooserResponder`] answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileChooserRequest {
+    /// The input's `accept` list: MIME types and file extensions, as far as the engine passes
+    /// them on. `WebKit` passes nothing (macOS and iOS), and `WebKitGTK` the MIME types only.
+    pub accept: Vec<String>,
+    /// The input takes several files (`multiple`).
+    pub multiple: bool,
+}
+
+/// Answers a [`FileChooserRequest`]. Dropping it gives the page no file, as closing a chooser
+/// does.
+pub struct FileChooserResponder {
+    reply: Reply,
+    multiple: bool,
+}
+
+impl FileChooserResponder {
+    /// Give the page these files, as if the user had picked them. An input that takes one file
+    /// gets the first. With no file this is [`FileChooserResponder::cancel`].
+    pub fn choose<P: AsRef<std::path::Path>>(mut self, files: impl IntoIterator<Item = P>) {
+        let limit = if self.multiple { usize::MAX } else { 1 };
+        let paths: Vec<String> = files
+            .into_iter()
+            .take(limit)
+            .map(|file| file.as_ref().display().to_string())
+            .collect();
+        self.reply.answer(Answer {
+            ok: !paths.is_empty(),
+            paths,
+            ..Answer::default()
+        });
+    }
+    /// Give the page no file.
+    pub fn cancel(mut self) {
+        self.reply.answer(Answer::default());
+    }
+}
+
+pub(crate) type FileChooserHandler = Rc<dyn Fn(FileChooserRequest, FileChooserResponder)>;
+
+/// Show Day's file picker for a page's `<input type=file>` and give the page what the user
+/// picks. An app's handler ([`crate::WebView::on_file_chooser`]) calls it for the requests it
+/// does not answer with files of its own. It is also what a view with no handler does on the
+/// engines that have no chooser of their own (`WebKit` on macOS, and Android).
+pub fn present_file_chooser(request: FileChooserRequest, responder: FileChooserResponder) {
+    let extensions = accept_extensions(&request.accept);
     day_core::task(async move {
-        let picked: Vec<day_pieces::FileUrl> = if multiple {
+        let picked: Vec<day_pieces::FileUrl> = if request.multiple {
             let mut picker = day_pieces::open_files();
             if !extensions.is_empty() {
-                picker = picker.filter(accept.join(", "), &extensions);
+                picker = picker.filter(request.accept.join(", "), &extensions);
             }
             picker.await
         } else {
             let mut picker = day_pieces::open_file();
             if !extensions.is_empty() {
-                picker = picker.filter(accept.join(", "), &extensions);
+                picker = picker.filter(request.accept.join(", "), &extensions);
             }
             picker.await.into_iter().collect()
         };
-        let paths: Vec<String> = picked
-            .iter()
-            .filter_map(day_pieces::FileUrl::local_path)
-            .map(|path| path.display().to_string())
-            .collect();
-        reply.answer(Answer {
-            ok: !paths.is_empty(),
-            paths,
-            ..Answer::default()
-        });
+        responder.choose(picked.iter().filter_map(day_pieces::FileUrl::local_path));
     });
+}
+
+/// Whether [`crate::WebView::on_file_chooser`] is asked on the running backend. It is
+/// everywhere except in a browser, and on iOS before 18.4: there the system's chooser serves a
+/// file input, and the app does not hear of it.
+///
+/// What a view does without a handler differs by engine. `WebKit` on macOS and Android's
+/// `WebView` have no chooser of their own, so the view shows Day's picker. Every other engine
+/// shows its own chooser, and hands the question to the app only when the app set the handler.
+pub fn file_chooser_support() -> day_spec::Support {
+    #[cfg(all(feature = "uikit", target_os = "ios"))]
+    if crate::browsing_apple::open_panel_available() {
+        return day_spec::Support::Native;
+    }
+    if cfg!(any(
+        all(
+            any(feature = "appkit", feature = "gtk"),
+            target_os = "macos"
+        ),
+        all(feature = "gtk", not(target_os = "macos"), not(windows)),
+        all(feature = "qt", day_qt_webengine),
+        all(feature = "xaml", windows),
+        all(target_os = "android", feature = "material"),
+        all(feature = "arkui", target_env = "ohos")
+    )) {
+        day_spec::Support::Native
+    } else {
+        day_spec::Support::Unsupported
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -817,6 +883,7 @@ pub(crate) type RendererGoneHandler = Rc<dyn Fn(&RendererGone)>;
 pub(crate) struct Handlers {
     pub dialog: Option<DialogHandler>,
     pub auth: Option<AuthHandler>,
+    pub file_chooser: Option<FileChooserHandler>,
     pub download: Option<DownloadHandler>,
     pub load_error: Option<LoadErrorHandler>,
     pub renderer_gone: Option<RendererGoneHandler>,
@@ -836,6 +903,9 @@ pub struct BrowseProps {
     pub renderer_gone: bool,
     /// Swiping from a screen edge goes back and forward ([`crate::WebView::swipe_navigation`]).
     pub swipe_navigation: bool,
+    /// The app answers file inputs ([`crate::WebView::on_file_chooser`]); without it an engine
+    /// that has a file chooser of its own shows that one.
+    pub files: bool,
 }
 
 impl Handlers {
@@ -845,6 +915,7 @@ impl Handlers {
             downloads: self.download.is_some(),
             renderer_gone: self.renderer_gone.is_some(),
             swipe_navigation,
+            files: self.file_chooser.is_some(),
         }
     }
 
@@ -902,7 +973,17 @@ impl Handlers {
                 id,
                 accept,
                 multiple,
-            } => choose_files(accept, multiple, reply(id)),
+            } => {
+                let request = FileChooserRequest { accept, multiple };
+                let responder = FileChooserResponder {
+                    reply: reply(id),
+                    multiple,
+                };
+                match &self.file_chooser {
+                    Some(handler) => handler(request, responder),
+                    None => present_file_chooser(request, responder),
+                }
+            }
             PromptReport::Download {
                 id,
                 url,
@@ -1057,6 +1138,60 @@ mod tests {
         assert!(!seen[0].1.ok);
         assert_eq!(seen[1].1.user.as_deref(), Some("ada"));
         assert_eq!(seen[1].1.password.as_deref(), Some("s3cret"));
+    }
+
+    #[test]
+    fn a_file_input_reaches_its_handler_and_takes_as_many_files_as_it_asked_for() {
+        let (seen, send) = answers();
+        let handlers = Handlers {
+            file_chooser: Some(Rc::new(|request, responder| {
+                assert_eq!(request.accept, ["image/png", ".jpg"]);
+                responder.choose(["/tmp/one.png", "/tmp/two.jpg"]);
+            })),
+            ..Handlers::default()
+        };
+        handlers.prompt(
+            r#"{"kind":"files","id":5,"accept":["image/png",".jpg"],"multiple":true}"#,
+            send.clone(),
+        );
+        // An input without `multiple` takes one file, whatever the handler offers.
+        handlers.prompt(
+            r#"{"kind":"files","id":6,"accept":["image/png",".jpg"]}"#,
+            send,
+        );
+        let seen = seen.borrow();
+        assert_eq!(seen[0].0, 5);
+        assert!(seen[0].1.ok);
+        assert_eq!(seen[0].1.paths, ["/tmp/one.png", "/tmp/two.jpg"]);
+        assert_eq!(seen[1].1.paths, ["/tmp/one.png"]);
+    }
+
+    #[test]
+    fn a_file_input_answered_with_no_file_is_canceled() {
+        let (seen, send) = answers();
+        let dropped = Handlers {
+            file_chooser: Some(Rc::new(|_, responder| drop(responder))),
+            ..Handlers::default()
+        };
+        dropped.prompt(r#"{"kind":"files","id":8,"multiple":true}"#, send.clone());
+        let empty = Handlers {
+            file_chooser: Some(Rc::new(|_, responder| {
+                responder.choose(Vec::<std::path::PathBuf>::new());
+            })),
+            ..Handlers::default()
+        };
+        empty.prompt(r#"{"kind":"files","id":9}"#, send.clone());
+        let canceled = Handlers {
+            file_chooser: Some(Rc::new(|_, responder| responder.cancel())),
+            ..Handlers::default()
+        };
+        canceled.prompt(r#"{"kind":"files","id":10}"#, send);
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 3);
+        assert!(
+            seen.iter()
+                .all(|(_, answer)| !answer.ok && answer.paths.is_empty())
+        );
     }
 
     #[test]

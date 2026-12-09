@@ -44,6 +44,10 @@ static void (*g_state_cb)(uint64_t, const char *) = nullptr;
 static bool (*g_filter_cb)(uint64_t, const char *, const char *, int, bool, const char *) = nullptr;
 // Set once from Rust: one page message (WebView::on_script_message), the shim's JSON envelope.
 static void (*g_message_cb)(uint64_t, const char *) = nullptr;
+// Set once from Rust: a page's file input asking for files (WebView::on_file_chooser). It gets
+// the view's node, the question's id, the input's accept list joined by 0x1F, and whether the
+// input takes several files. The answer comes back through day_webview_files_answer.
+static void (*g_files_cb)(uint64_t, uint64_t, const char *, bool) = nullptr;
 
 #ifdef DAY_WEBVIEW_QT_ENGINE
 
@@ -81,6 +85,7 @@ static void (*g_message_cb)(uint64_t, const char *) = nullptr;
 #include <QPixmap>
 #include <QWebEngineUrlRequestInterceptor>
 #include <QWebEngineScriptCollection>
+#include <QEventLoop>
 #include <cstdio>
 #include "resources.h"
 static const bool resourceSchemeRegistered = [] {
@@ -174,6 +179,19 @@ static ProfileState *profileState(QWebEngineProfile *profile) {
 // the QWebEnginePage the view owns, so re-parenting is lossless.
 static std::map<uint64_t, QWebEngineView *> g_sessions;
 
+// A file input waiting for its files. QWebEnginePage::chooseFiles returns the files, as the
+// QFileDialog it runs by default does, so the page waits in an event loop of its own until the
+// app answers. Two views asking at once nest: the first hears its answer when the second has
+// been answered.
+struct FileQuestion {
+    QEventLoop *loop;
+    QWebEnginePage *page;
+    QStringList files;
+    bool answered;
+};
+static std::map<uint64_t, FileQuestion *> g_file_questions;
+static uint64_t g_next_file_question = 1;
+
 // Inline mode's link policy (docs/webview.md): a page that polices main-frame navigations
 // against the bundled site's (scheme, path-prefix). Anything leaving the site is canceled and
 // reported through `link_cb`; the Rust side runs the app's LinkPolicy (events are enqueue-only,
@@ -181,6 +199,7 @@ static std::map<uint64_t, QWebEngineView *> g_sessions;
 class DayWebPage : public QWebEnginePage {
 public:
     uint64_t id = 0;
+    bool takesFiles = false; // WebView::on_file_chooser: the app answers file inputs
     QString pathPrefix; // "/day/assets/<root>/"
     void (*linkCb)(uint64_t, const char *) = nullptr;
 
@@ -203,6 +222,25 @@ protected:
             return;
         }
         QWebEnginePage::javaScriptConsoleMessage(level, message, line, source);
+    }
+    // input type=file. The default implementation runs a QFileDialog. A view whose app answers
+    // file inputs (WebView::on_file_chooser) asks the app here. A deleteLater on the view is
+    // held back until this loop has returned, as Qt does for any nested loop, so the page
+    // outlives the wait.
+    QStringList chooseFiles(FileSelectionMode mode, const QStringList &oldFiles,
+                            const QStringList &acceptedMimeTypes) override {
+        if (!takesFiles || !g_files_cb || (mode != FileSelectOpen && mode != FileSelectOpenMultiple))
+            return QWebEnginePage::chooseFiles(mode, oldFiles, acceptedMimeTypes);
+        QEventLoop loop;
+        FileQuestion question{&loop, this, QStringList(), false};
+        const uint64_t prompt = g_next_file_question++;
+        g_file_questions[prompt] = &question;
+        const QByteArray accept = acceptedMimeTypes.join(QChar(0x1f)).toUtf8();
+        g_files_cb(id, prompt, accept.constData(), mode == FileSelectOpenMultiple);
+        if (!question.answered)
+            loop.exec();
+        g_file_questions.erase(prompt);
+        return question.files;
     }
     bool acceptNavigationRequest(const QUrl &url, NavigationType type, bool isMainFrame) override {
         (void)type;
@@ -448,6 +486,42 @@ void day_webview_set_content_cbs(bool (*filter)(uint64_t, const char *, const ch
     g_filter_cb = filter;
     g_message_cb = message;
 }
+void day_webview_set_files_cb(void (*cb)(uint64_t, uint64_t, const char *, bool)) { g_files_cb = cb; }
+
+// Whether the node now showing this view answers file inputs itself (WebView::on_file_chooser).
+// Set after day_webview_new, for a retained view as for a new one.
+void day_webview_set_files(void *w, bool takes) {
+    QWebEngineView *v = static_cast<DayWebView *>(w)->view;
+    if (DayWebPage *page = v ? dynamic_cast<DayWebPage *>(v->page()) : nullptr)
+        page->takesFiles = takes;
+}
+
+// The answer to a file input's question: the chosen paths joined by 0x1F, or nothing for no file.
+void day_webview_files_answer(uint64_t prompt, const char *files) {
+    auto known = g_file_questions.find(prompt);
+    if (known == g_file_questions.end() || known->second->answered)
+        return;
+    FileQuestion *question = known->second;
+    const QString joined = QString::fromUtf8(files ? files : "");
+    if (!joined.isEmpty())
+        question->files = joined.split(QChar(0x1f), Qt::SkipEmptyParts);
+    question->answered = true;
+    question->loop->quit();
+}
+
+// A view's node is going away: nothing will answer what its page still asks.
+void day_webview_files_dismiss(void *w) {
+    QWebEngineView *v = static_cast<DayWebView *>(w)->view;
+    if (!v)
+        return;
+    for (auto &entry : g_file_questions) {
+        FileQuestion *question = entry.second;
+        if (question->page == v->page() && !question->answered) {
+            question->answered = true;
+            question->loop->quit();
+        }
+    }
+}
 
 // WebView::request_filter and the page scripts, before the first load (`day_webview_new` takes
 // no page yet when `defer_load` is set). `scripts` is the Rust front-end's JSON array of
@@ -654,12 +728,12 @@ void day_webview_eval(void *w, uint64_t req, const char *script) {
         if(operation=="clear") {
             // Qt has no public clear-all-site-storage API. Release EVERY page in this profile,
             // then its engine profile, before deleting its owned data/cache directories.
-            struct PageInfo {QPointer<QWebEngineView> view;uint64_t id;QString prefix;void (*link)(uint64_t,const char *);};
+            struct PageInfo {QPointer<QWebEngineView> view;uint64_t id;QString prefix;void (*link)(uint64_t,const char *);bool files;};
             QList<PageInfo> pages;
             QList<QPointer<QWebEnginePage>> oldPages;
             for(auto v:state->views) {
                 auto old=v->page();auto day=dynamic_cast<DayWebPage *>(old);
-                pages.append({v,day?day->id:0,day?day->pathPrefix:QString(),day?day->linkCb:nullptr});
+                pages.append({v,day?day->id:0,day?day->pathPrefix:QString(),day?day->linkCb:nullptr,day&&day->takesFiles});
                 oldPages.append(old);
             }
             const auto directory=state->profile->persistentStoragePath();const auto cache=state->profile->cachePath();
@@ -675,7 +749,7 @@ void day_webview_eval(void *w, uint64_t req, const char *script) {
                         if(!removed && ++*attempts < 50)return;
                         cleanup->stop();cleanup->deleteLater();
                         state->profile=makeProfile(state);
-                        for(const auto &info:pages)if(info.view){QPointer<QWebEnginePage> old=info.view->page();auto page=new DayWebPage(state->profile,info.view);page->id=info.id;page->pathPrefix=info.prefix;page->linkCb=info.link;page->settings()->setUnknownUrlSchemePolicy(QWebEngineSettings::AllowAllUnknownUrlSchemes);info.view->setPage(page);if(auto tabs=dynamic_cast<TabWebEngineView *>(info.view.data())){tabs->connectTabs();tabs->applySettings();}if(old)old->deleteLater();}
+                        for(const auto &info:pages)if(info.view){QPointer<QWebEnginePage> old=info.view->page();auto page=new DayWebPage(state->profile,info.view);page->id=info.id;page->pathPrefix=info.prefix;page->linkCb=info.link;page->takesFiles=info.files;page->settings()->setUnknownUrlSchemePolicy(QWebEngineSettings::AllowAllUnknownUrlSchemes);info.view->setPage(page);if(auto tabs=dynamic_cast<TabWebEngineView *>(info.view.data())){tabs->connectTabs();tabs->applySettings();}if(old)old->deleteLater();}
                         if(removed)reply("true");else if(g_eval_cb)g_eval_cb(id,req,day_webview_eval_error("could not remove profile data").c_str());
                     });
                     cleanup->start(100);
@@ -833,6 +907,10 @@ void day_webview_set_content_cbs(bool (*filter)(uint64_t, const char *, const ch
     g_filter_cb = filter;
     g_message_cb = message;
 }
+void day_webview_set_files_cb(void (*cb)(uint64_t, uint64_t, const char *, bool)) { g_files_cb = cb; }
+void day_webview_set_files(void *, bool) {}
+void day_webview_files_answer(uint64_t, const char *) {}
+void day_webview_files_dismiss(void *) {}
 void day_webview_content(void *, uint64_t, const char *) {}
 void day_webview_run(void *, const char *) {}
 void day_webview_load_initial(void *w, const char *url) {

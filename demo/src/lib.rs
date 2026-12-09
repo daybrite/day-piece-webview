@@ -10,7 +10,8 @@
 use day::prelude::*;
 use day_piece_webview::{
     JsHandle, LinkPolicy, PageState, ResourceProvider, ResourceRequest, ResourceResponse,
-    WebRenderer, eval_support, inline_support, support, web_view, web_view_inline,
+    WebRenderer, eval_support, file_chooser_support, inline_support, present_file_chooser, support,
+    web_view, web_view_inline,
 };
 use std::collections::HashMap;
 
@@ -368,6 +369,7 @@ pub fn root() -> impl Piece {
     if let Err(error) = day_piece_webview_servo::register() {
         day::warn!("Servo renderer registration failed: {error}");
     }
+    write_upload_sample();
     let tabs = BrowserTabs {
         tabs: TabSet::new(),
         serial: Signal::new(0),
@@ -681,6 +683,15 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
     let script = Signal::new(String::new());
     let answer = Signal::new(String::new());
     let snapshot = Signal::new(String::new());
+    // How many file inputs asked this tab's view for files (`WebView::on_file_chooser`), and
+    // whether the app answers them at all. Without a handler, an engine that has a file chooser
+    // of its own shows that one, and the others get Day's picker from the view.
+    let file_requests = Signal::new(0_u32);
+    let file_hook = Signal::new(true);
+    watch(
+        move || file_hook.get(),
+        move |_, _| generation.update(|n| *n = n.wrapping_add(1)),
+    );
     watch(
         move || private.get(),
         move |value, _| {
@@ -979,7 +990,8 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                 let Ok(view) = view.renderer(renderer) else {
                     return label(res::str::renderer_unavailable()).any();
                 };
-                view.profile(renderer_profile(renderer, private))
+                let view = view
+                    .profile(renderer_profile(renderer, private))
                     .on_new_tab(
                         res::str::open_link_new_tab(),
                         res::str::open_link_background_tab(),
@@ -1021,9 +1033,19 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                                 let _ = browser.js.eval(script).await;
                             });
                         }
+                    });
+                // A page's file input: count the request, then show Day's picker.
+                if file_hook.get_untracked() {
+                    view.on_file_chooser(move |request, responder| {
+                        file_requests.update(|count| *count += 1);
+                        present_file_chooser(request, responder);
                     })
                     .id(tab_widget_id!(tab_number, webview, webview_tab))
                     .any()
+                } else {
+                    view.id(tab_widget_id!(tab_number, webview, webview_tab))
+                        .any()
+                }
             },
         )
         .grow(Dimension::Both),
@@ -1079,6 +1101,10 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                             res::str::support_eval(),
                             support_label(eval_support(), day::id!(webview_eval_support)),
                         ),
+                        labeled(
+                            res::str::support_file_chooser(),
+                            support_label(file_chooser_support(), day::id!(webview_file_support)),
+                        ),
                     ))
                     .spacing(4.0),
                     // The same switch as Tabs > Show Tab Controls, for the platforms whose
@@ -1086,6 +1112,14 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                     labeled(
                         res::str::show_tab_controls(),
                         toggle(tabs.controls).id(day::id!(tab_controls)),
+                    ),
+                    labeled(
+                        res::str::file_hook(),
+                        toggle(file_hook).id(tab_widget_id!(
+                            tab_number,
+                            webview_file_hook,
+                            webview_file_hook_tab
+                        )),
                     ),
                     row((
                         text_field(script)
@@ -1158,6 +1192,14 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                         webview_link,
                         webview_link_tab
                     )),
+                    label(move || res::str::file_requests(i64::from(file_requests.get())).format())
+                        .font(Font::Footnote)
+                        .single_line()
+                        .id(tab_widget_id!(
+                            tab_number,
+                            webview_file_requests,
+                            webview_file_requests_tab
+                        )),
                     row((
                         button(res::str::home_next())
                             .icon(Symbol::Forward)
@@ -1429,10 +1471,55 @@ fn resource_site(
     .any()
 }
 
+/// The name of the small text file the app writes into its temporary directory at launch, for
+/// the upload page's file inputs: a walkthrough answers the picker with it, on a phone as on a
+/// desktop.
+const UPLOAD_SAMPLE: &str = "webview-demo-upload.txt";
+
+/// Write [`UPLOAD_SAMPLE`]. A target with no filesystem (the web) has none, and its browser
+/// shows its own chooser.
+fn write_upload_sample() {
+    let _ = std::fs::write(
+        day::app_temp_dir().join(UPLOAD_SAMPLE),
+        "Day web view upload sample",
+    );
+}
+
+/// The upload page of the fixture site: two file inputs, one taking several files, and a script
+/// that reads what was chosen. The page shows each file's name, size and first bytes, and keeps
+/// the same line in `body[data-files]`. Nothing is sent anywhere.
+fn upload_page(
+    title: &str,
+    caption: &str,
+    many: &str,
+    one: &str,
+    none: &str,
+    start: &str,
+) -> String {
+    const STYLE: &str = ":root{color-scheme:light dark}\
+        body{font:17px system-ui;padding:20px;line-height:1.5}\
+        label{display:block;margin:12px 0 4px;padding:28px 16px;border:2px dashed currentColor;\
+        border-radius:12px;text-align:center}";
+    const SCRIPT: &str = "const result=document.getElementById('result');\
+        async function show(input){const parts=[];for(const file of input.files){\
+        const text=(await file.slice(0,32).text()).replace(/[^\\x20-\\x7e]/g,'?');\
+        parts.push(file.name+'='+file.size+':'+text);}\
+        const line=input.id+' '+(parts.join(', ')||'none');\
+        result.textContent=line;document.body.dataset.files=line;}\
+        for(const id of ['many','one']){const input=document.getElementById(id);\
+        input.addEventListener('change',()=>show(input));\
+        input.addEventListener('cancel',()=>{const line=id+' canceled';\
+        result.textContent=line;document.body.dataset.files=line;});}";
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title><style>{STYLE}</style></head><body data-files=""><h1>{title}</h1><p>{caption}</p><label id="choose-many" for="many">{many}</label><input id="many" type="file" multiple accept="text/plain,.txt,image/*"><label id="choose-one" for="one">{one}</label><input id="one" type="file"><p id="result">{none}</p><p><a id="start" href="index.html">{start}</a></p><script>{SCRIPT}</script></body></html>"#
+    )
+}
+
 /// The fixture namespace: a small site the app serves under `https/<host>/`, for any host, the
 /// way a browser's test mode answers for the network. Its pages link to each other with queries,
 /// open a new tab, submit a GET form and assign `location`, and each echoes the query it was
-/// requested with (`ResourceRequest::query`) into `body[data-query]`.
+/// requested with (`ResourceRequest::query`) into `body[data-query]`. `upload.html` holds file
+/// inputs ([`upload_page`]).
 fn fixture_provider() -> ResourceProvider {
     // Localize on the UI thread; the provider itself runs on native IO workers.
     let texts = [
@@ -1443,6 +1530,12 @@ fn fixture_provider() -> ResourceProvider {
         res::str::fixture_next_link().format(),
         res::str::fixture_tab_link().format(),
         res::str::fixture_search_button().format(),
+        res::str::fixture_upload().format(),
+        res::str::fixture_upload_link().format(),
+        res::str::fixture_upload_caption().format(),
+        res::str::fixture_choose_many().format(),
+        res::str::fixture_choose_one().format(),
+        res::str::fixture_upload_none().format(),
     ]
     .map(|text| escape_html(&text));
     ResourceProvider::new(move |request: ResourceRequest| {
@@ -1454,6 +1547,12 @@ fn fixture_provider() -> ResourceProvider {
             next_link,
             tab_link,
             search_button,
+            upload,
+            upload_link,
+            upload_caption,
+            choose_many,
+            choose_one,
+            upload_none,
         ] = &texts;
         let mut parts = request.path.splitn(3, '/');
         let (Some("https" | "http"), Some(_host), Some(page)) =
@@ -1465,11 +1564,22 @@ fn fixture_provider() -> ResourceProvider {
             "" | "index.html" => start,
             "next.html" => next,
             "search.html" => search,
+            "upload.html" => {
+                let html = upload_page(
+                    upload,
+                    upload_caption,
+                    choose_many,
+                    choose_one,
+                    upload_none,
+                    start,
+                );
+                return ResourceResponse::new("text/html; charset=utf-8", html.into_bytes());
+            }
             _ => return ResourceResponse::not_found(),
         };
         let query = escape_html(request.query.as_deref().unwrap_or_default());
         let html = format!(
-            r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title><style>body{{font:17px system-ui;padding:20px;line-height:1.5}}</style></head><body data-query="{query}"><h1>{title}</h1><p>{caption}</p><p><a id="next" href="next.html?from=start">{next_link}</a></p><p><a id="blank" href="next.html?from=blank" target="_blank">{tab_link}</a></p><form id="search" action="search.html" method="get"><input name="q" value="day"> <button>{search_button}</button></form><p><a id="start" href="index.html">{start}</a></p><p id="details"></p></body></html>"#
+            r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title><style>:root{{color-scheme:light dark}}body{{font:17px system-ui;padding:20px;line-height:1.5}}</style></head><body data-query="{query}"><h1>{title}</h1><p>{caption}</p><p><a id="next" href="next.html?from=start">{next_link}</a></p><p><a id="blank" href="next.html?from=blank" target="_blank">{tab_link}</a></p><form id="search" action="search.html" method="get"><input name="q" value="day"> <button>{search_button}</button></form><p><a id="upload" href="upload.html">{upload_link}</a></p><p><a id="start" href="index.html">{start}</a></p><p id="details"></p></body></html>"#
         );
         ResourceResponse::new("text/html; charset=utf-8", html.into_bytes())
     })

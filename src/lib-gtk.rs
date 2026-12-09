@@ -175,6 +175,9 @@ fn make(_backend: &mut Gtk, p: &WebProps, id: NodeId) -> gtk4::Widget {
         );
     }
     NODE_IDS.with(|ids| ids.borrow_mut().insert(wv.as_ptr() as usize, id));
+    if p.browse.files {
+        file_inputs::attach(&wv, id);
+    }
     // The navigation report also drives on_load: report completion, including
     // same-URL reloads, rather than URI changes before the document is ready.
     wv.connect_load_changed(move |wv, event| {
@@ -459,6 +462,73 @@ fn make(_backend: &mut Gtk, p: &WebProps, id: NodeId) -> gtk4::Widget {
     wv.upcast()
 }
 
+/// File inputs (docs/webview.md, "File inputs"). WebKitGTK asks through `run-file-chooser` and
+/// shows a chooser of its own when no handler takes the signal. A view whose app answers file
+/// inputs (`WebView::on_file_chooser`) takes it, and the question goes to the app.
+mod file_inputs {
+    use super::*;
+    use crate::browsing::{Answer, PromptReport, prompt_event};
+
+    day_core::tls_group! {
+        static NEXT: Cell<u64> = const { Cell::new(1) };
+        /// The requests the app has not answered yet, each with the address of its view.
+        static WAITING: RefCell<HashMap<u64, (usize, webkit6::FileChooserRequest)>> = RefCell::new(HashMap::new());
+    }
+
+    pub(super) fn attach(wv: &webkit6::WebView, node: NodeId) {
+        wv.connect_run_file_chooser(move |wv, request| {
+            let id = NEXT.with(|next| next.replace(next.get() + 1));
+            WAITING.with(|waiting| {
+                waiting
+                    .borrow_mut()
+                    .insert(id, (wv.as_ptr() as usize, request.clone()));
+            });
+            day_toolkit_gtk::emit(
+                node,
+                prompt_event(&PromptReport::Files {
+                    id,
+                    accept: request
+                        .mime_types()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                    multiple: request.selects_multiple(),
+                }),
+            );
+            true
+        });
+    }
+
+    /// `WebPatch::PromptAnswer`: the files the page gets, or none.
+    pub(super) fn answer(id: u64, answer: &str) {
+        let Some((_, request)) = WAITING.with(|waiting| waiting.borrow_mut().remove(&id)) else {
+            return;
+        };
+        let answer = Answer::parse(answer);
+        if answer.ok && !answer.paths.is_empty() {
+            let files: Vec<&str> = answer.paths.iter().map(String::as_str).collect();
+            request.select_files(&files);
+        } else {
+            request.cancel();
+        }
+    }
+
+    /// A view is going away: nothing will answer what it still asks.
+    pub(super) fn release(view: usize) {
+        let mine: Vec<u64> = WAITING.with(|waiting| {
+            waiting
+                .borrow()
+                .iter()
+                .filter(|(_, (owner, _))| *owner == view)
+                .map(|(id, _)| *id)
+                .collect()
+        });
+        for id in mine {
+            answer(id, "");
+        }
+    }
+}
+
 /// Content rule lists, user scripts and styles, and page messages on WebKitGTK (docs/webview.md,
 /// "Content blocking and page scripts"). Each view has its own `WebKitUserContentManager`.
 mod page_content {
@@ -726,7 +796,8 @@ fn update(_backend: &mut Gtk, h: &gtk4::Widget, patch: &WebPatch) {
     match patch {
         WebPatch::ContentRules(_) | WebPatch::ScriptReply { .. } => page_content::update(wv, patch),
         // WebKitGTK asks the user itself (`permission-request`'s default prompt).
-        WebPatch::MediaDecision { .. } | WebPatch::PromptAnswer { .. } => {}
+        WebPatch::PromptAnswer { id, answer } => file_inputs::answer(*id, answer),
+        WebPatch::MediaDecision { .. } => {}
         // While the first page waits for its rule lists, a navigation takes its place.
         WebPatch::Load(url) => {
             let (loader, url) = (wv.clone(), url.clone());
@@ -945,6 +1016,7 @@ fn snapshot_png(texture: &gtk4::gdk::Texture, width: i32) -> Vec<u8> {
 
 fn release(_backend: &mut Gtk, h: &gtk4::Widget) {
     NODE_IDS.with(|ids| ids.borrow_mut().remove(&(h.as_ptr() as usize)));
+    file_inputs::release(h.as_ptr() as usize);
     page_content::release(h.as_ptr() as usize);
 }
 

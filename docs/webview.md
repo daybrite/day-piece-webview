@@ -657,10 +657,71 @@ WebView's default of ending the app.
 
 ### File inputs
 
-Android's WebView has no file chooser of its own. The piece shows Day's
-[file picker](https://daybrite.dev/docs/reference/files/) for `<input type=file>`, filtered by the
-input's `accept` list where it names known types, and allowing several files for `multiple`.
-WebKit shows the system's chooser itself. The `capture` attribute is not honored yet.
+A page's `<input type=file>` works in every backend. Each view does what its platform's
+browser does for one, unless the app answers file inputs itself.
+
+| Backend | A view without a handler shows |
+|---|---|
+| iOS | Safari's chooser: the photo library, the camera, and Files |
+| macOS (AppKit, macOS GTK) | Day's [file picker](https://daybrite.dev/docs/reference/files/). WebKit has no chooser of its own there |
+| Android | Day's file picker. Android's WebView has no chooser of its own |
+| Linux GTK | WebKitGTK's file dialog |
+| Qt | Qt WebEngine's file dialog |
+| Windows | WebView2's file dialog |
+| OpenHarmony | ArkWeb's chooser |
+| Web | The browser's chooser, for the frame's page |
+
+Where the view shows Day's picker, it allows several files for `multiple`. On Android the
+picker is filtered by the input's `accept` list where it names known types. WebKit does not
+pass that list on, so the picker on macOS shows every file. The `capture` attribute is not
+honored yet.
+
+`.on_file_chooser(|request: FileChooserRequest, responder: FileChooserResponder|)` answers the
+input in the app's own way. `responder.choose(paths)` gives the page those files as if the user
+had picked them, which is how an app attaches files it already holds: a draft's pictures, an
+export it just wrote. An input without `multiple` takes the first. `responder.cancel()`, or
+dropping the responder, gives the page nothing. `present_file_chooser(request, responder)` shows
+Day's picker, for the requests a handler leaves to the user.
+
+```rust
+web_view(address).on_file_chooser(move |request, responder| {
+    let pictures = draft_pictures();
+    if pictures.is_empty() {
+        present_file_chooser(request, responder);
+    } else {
+        responder.choose(pictures);
+    }
+})
+```
+
+A handler takes every file input in its view, and the engine's own chooser no longer appears
+there. Safari's chooser on iOS offers the photo library and the camera, which Day's file picker
+does not, so set a handler on iOS in the views where the app has files to give.
+
+The handler is asked on every backend except the web, and on iOS from 18.4.
+`file_chooser_support()` says whether it is asked on the running one. How each engine hands the
+question over:
+
+| Engine | Mechanism | `request.accept` |
+|---|---|---|
+| WebKit (macOS, iOS 18.4) | `runOpenPanelWithParameters` | Empty |
+| Android WebView | `onShowFileChooser` | The input's list |
+| WebKitGTK | `run-file-chooser` | The MIME types of the input's list |
+| Qt WebEngine | `QWebEnginePage::chooseFiles`, held in a nested event loop until the app answers | The input's list |
+| WebView2 | The DevTools protocol: `Page.setInterceptFileChooserDialog`, then `DOM.setFileInputFiles` | The input's `accept` attribute |
+| ArkWeb | `onShowFileSelector` | The input's list |
+
+WebView2 has no answer that means "canceled", so the view dispatches the `cancel` event on the
+input itself when the app gives no file.
+
+An engine opens a chooser only for the user's own press on the input. WebKit counts a script
+the app evaluates as one, so `eval("input.click()")` asks the handler there. The Chromium-based
+engines (Android, Qt, WebView2, ArkWeb) do not, and a test needs a real press.
+
+The macOS path is exercised against a real `WKWebView` by the
+[file chooser test](../tests/file-chooser-appkit.rs), and the demo's
+[file input script](../demo/dayscript/file-input.yaml) chooses a file and cancels a chooser on
+the WebKit backends.
 
 ### Links to other apps
 
@@ -702,7 +763,7 @@ other engines keep their own string.
 | Failed loads | `didFailProvisionalNavigation`, `didFailNavigation` | `onReceivedError`, `onReceivedSslError` | Not reported |
 | Certificate exceptions | `SecTrust` exceptions on the challenge | `SslErrorHandler.proceed` | Unsupported |
 | Lost page process | `webViewWebContentProcessDidTerminate` | `onRenderProcessGone` | Not reported |
-| File inputs | The system's chooser | `onShowFileChooser` and Day's picker | The engine's chooser |
+| File inputs | `runOpenPanelWithParameters` (iOS 18.4). Without a handler: Day's picker on macOS, Safari's chooser on iOS | `onShowFileChooser` and Day's picker | The engine's chooser, or the app's handler ([File inputs](#file-inputs)) |
 | Links to other apps | Navigation policy | `shouldOverrideUrlLoading` | The engine's default |
 | User agent | `applicationNameForUserAgent`, `customUserAgent` | `setUserAgentString` | The engine's own |
 

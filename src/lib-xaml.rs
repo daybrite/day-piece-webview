@@ -62,6 +62,9 @@ unsafe extern "C" {
         message: extern "C" fn(u64, *const c_char, *const c_char),
     );
     fn day_webview_xaml_content(handle: *mut c_void, hooks: u64, scripts: *const c_char);
+    fn day_webview_xaml_set_files_cb(cb: extern "C" fn(u64, u64, *const c_char, bool));
+    fn day_webview_xaml_files(handle: *mut c_void, takes: bool);
+    fn day_webview_xaml_files_answer(prompt: u64, files: *const c_char);
     fn day_webview_xaml_post_json(handle: *mut c_void, json: *const c_char);
 }
 
@@ -126,6 +129,26 @@ extern "C" fn on_message(id: u64, envelope: *const c_char, source: *const c_char
 
 /// The page scripts as the shim's JSON array of sources, each composed to run with its own
 /// timing and frames, since WebView2 runs every script at document creation in every frame.
+/// A page's file input, when the app answers them (`WebView::on_file_chooser`): `accept` is
+/// the input's `accept` attribute as the page wrote it. The shim keeps the input until
+/// `WebPatch::PromptAnswer` brings the files.
+extern "C" fn on_files(id: u64, prompt: u64, accept: *const c_char, multiple: bool) {
+    let accept = text(accept)
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect();
+    day_toolkit_winui::emit(
+        NodeId(id),
+        super::browsing::prompt_event(&super::browsing::PromptReport::Files {
+            id: prompt,
+            accept,
+            multiple,
+        }),
+    );
+}
+
 fn scripts_json(content: &PageContent) -> String {
     let scripts: Vec<String> = content
         .page_scripts(super::content::Transport::WebView2, false)
@@ -264,6 +287,7 @@ fn make(_backend: &mut Xaml, p: &WebProps, id: NodeId) -> WinHandle {
         day_webview_xaml_set_eval_cb(on_eval);
         day_webview_xaml_set_state_cb(on_state);
         day_webview_xaml_set_content_cbs(on_filter, on_message);
+        day_webview_xaml_set_files_cb(on_files);
     });
     // Inline mode (docs/webview.md): the shim maps the asset tree holding the site under a
     // virtual host and browses `https://day-assets.example/<root>/<start>`; the engine resolves
@@ -321,6 +345,8 @@ fn make(_backend: &mut Xaml, p: &WebProps, id: NodeId) -> WinHandle {
             day_webview_xaml_content(handle.0, hooks, cstr(&scripts_json(&p.content)).as_ptr());
         }
     }
+    // SAFETY: `handle` is the element `day_webview_xaml_new` just returned.
+    unsafe { day_webview_xaml_files(handle.0, p.browse.files) };
     unsafe {
         day_webview_xaml_context_menu(
             handle.0,
@@ -366,11 +392,19 @@ fn update(_backend: &mut Xaml, h: &WinHandle, patch: &WebPatch) {
                 let json = serde_json::json!({ "dayMessageReply": id, "value": reply });
                 day_webview_xaml_post_json(h.0, cstr(&json.to_string()).as_ptr());
             }
+            // The only question this backend asks the app is a file input's.
+            WebPatch::PromptAnswer { id, answer } => {
+                let answer = super::browsing::Answer::parse(answer);
+                let files = if answer.ok {
+                    answer.paths.join(&super::SEP.to_string())
+                } else {
+                    String::new()
+                };
+                day_webview_xaml_files_answer(*id, cstr(&files).as_ptr());
+            }
             // WebKit's rule lists; WebView2 filters through `request_filter`, and asks the user
             // about capture devices itself.
-            WebPatch::ContentRules(_)
-            | WebPatch::MediaDecision { .. }
-            | WebPatch::PromptAnswer { .. } => {}
+            WebPatch::ContentRules(_) | WebPatch::MediaDecision { .. } => {}
         }
     }
 }

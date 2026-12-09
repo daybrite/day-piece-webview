@@ -8,6 +8,8 @@ support_section = Support on this platform
 support_remote = Remote pages
 support_inline = Bundled site
 support_eval = JavaScript
+support_file_chooser = File chooser hook
+file_hook = Answer file inputs in the app
 support_native = Native
 support_emulated = Emulated (partial)
 support_unsupported = Unsupported
@@ -32,6 +34,17 @@ fixture_search = Fixture search results
 fixture_next_link = Next page
 fixture_tab_link = Next page in a new tab
 fixture_search_button = Search
+fixture_upload = Fixture upload page
+fixture_upload_link = File upload
+fixture_upload_caption = Each box opens a file input. The page reads the files you choose and sends them nowhere.
+fixture_choose_many = Choose files
+fixture_choose_one = Choose one file
+fixture_upload_none = No file chosen yet.
+file_requests = { $count ->
+        [0] No file input has asked the app for files yet.
+        [one] The app answered { $count } file input.
+       *[other] The app answered { $count } file inputs.
+    }
 page_summary = { $progress }% loaded, { $back ->
         [yes] can go back
        *[no] cannot go back

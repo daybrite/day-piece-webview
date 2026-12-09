@@ -7,6 +7,13 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 ## Unreleased
 
+- Fix: an `<input type=file>` works in a view on macOS (AppKit and macOS GTK). WebKit has no
+  chooser of its own there and treated every file input as canceled, so a page's upload button
+  did nothing. The view now shows Day's file picker, as it does on Android.
+- New: `WebView::on_file_chooser` answers a page's file input with files of the app's own
+  (`FileChooserResponder::choose`), or leaves it to Day's picker (`present_file_chooser`). It
+  is asked on every backend except the web, and on iOS from 18.4 (`file_chooser_support`). A
+  view without the handler keeps its engine's own chooser where the engine has one.
 - The Servo renderer reads Day's typed keys (`Key`, `Modifiers`): a key the toolkit repeats
   reaches the page as a repeat, and a reported release adds no second keystroke.
 - Fix: web builds exclude native file-URL conversion in `open_download`, which returns `false`

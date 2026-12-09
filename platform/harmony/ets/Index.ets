@@ -18,7 +18,7 @@
 import { BuilderNode, FrameNode, UIContext } from '@kit.ArkUI';
 import { promptAction } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
-import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { fileIo as fs, fileUri, picker } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import nativeEntry from 'libentry.so';
 import { DayPieceModule } from '../DayPiece';
@@ -148,12 +148,57 @@ class DayWebViewParams {
   filter: boolean = false;
   startScripts: string = '';
   messages: boolean = false;
+  // WebView::on_file_chooser: the app answers this view's file inputs.
+  files: boolean = false;
   messageHost: DayMessageHost = new DayMessageHost();
   controller: webview.WebviewController;
   state: Controller;
   constructor(controller: webview.WebviewController, state: Controller) {
     this.controller = controller;
     this.state = state;
+  }
+}
+
+// A file input the app answers itself (WebView::on_file_chooser). It waits here, under the id
+// its report carried, until the 'files' command brings the answer or its view goes away.
+class FileQuestion {
+  view: number;
+  result: FileSelectorResult;
+  constructor(view: number, result: FileSelectorResult) {
+    this.view = view;
+    this.result = result;
+  }
+}
+interface FileAnswer {
+  ok?: boolean;
+  paths?: string[];
+}
+const fileQuestions: Map<number, FileQuestion> = new Map();
+let nextFileQuestion: number = 1;
+
+// `answer` is the front-end's JSON `{ok, paths}`. ArkWeb reads file URIs, so a path in the app's
+// sandbox (where Day's picker copies a picked document) becomes one. No path gives the input
+// nothing, as a closed chooser does.
+function answerFiles(question: number, answer: string): void {
+  const waiting: FileQuestion | undefined = fileQuestions.get(question);
+  if (waiting === undefined) {
+    return;
+  }
+  fileQuestions.delete(question);
+  let files: string[] = [];
+  try {
+    const parsed: FileAnswer = JSON.parse(answer) as FileAnswer;
+    if (parsed.ok === true && parsed.paths !== undefined) {
+      files = parsed.paths.map((path: string): string =>
+        path.startsWith('/') ? fileUri.getUriFromPath(path) : path);
+    }
+  } catch (err) {
+    files = [];
+  }
+  try {
+    waiting.result.handleFileList(files);
+  } catch (err) {
+    console.error(`day-piece-webview: file answer refused: ${err}`);
   }
 }
 
@@ -195,6 +240,24 @@ function dayWebViewBuilder(params: DayWebViewParams) {
     .javaScriptProxy({object: params.messageHost, name: '__dayMessageHost',
       methodList: params.messages ? ['post'] : [], controller: params.controller})
     .javaScriptOnDocumentStart(startScripts(params))
+    // An `<input type=file>`. ArkWeb shows its own chooser unless this returns true, which it
+    // does only for an app that answers file inputs itself (WebView::on_file_chooser). The
+    // report is the front-end's prompt (num -11); the 'files' command brings the answer.
+    .onShowFileSelector((event) => {
+      if (!params.files || event === undefined) {
+        return false;
+      }
+      const mode: FileSelectorMode = event.fileSelector.getMode();
+      if (mode !== FileSelectorMode.FileOpenMode && mode !== FileSelectorMode.FileOpenMultipleMode) {
+        return false;
+      }
+      const question: number = nextFileQuestion++;
+      fileQuestions.set(question, new FileQuestion(params.id, event.result));
+      nativeEntry.pieceEvent(params.id, JSON.stringify({kind:'files',id:question,
+        accept:event.fileSelector.getAcceptType(),
+        multiple:mode === FileSelectorMode.FileOpenMultipleMode}), -11);
+      return true;
+    })
     .onWindowNew((event) => {
       if (params.tabs && event.isUserTrigger && event.targetUrl !== '') {
         nativeEntry.pieceEvent(params.id,JSON.stringify({url:event.targetUrl,background:false}),-4);
@@ -360,6 +423,7 @@ function make(ui: UIContext, id: number, props: string): FrameNode | undefined {
     params.tabs=true;params.foregroundLabel=labels[1];params.backgroundLabel=labels[2];
     rest=labels.slice(3).join(SEP);
   }
+  if (rest.startsWith('day-files'+SEP)) {params.files=true;rest=rest.substring(('day-files'+SEP).length);}
   if (rest.startsWith('day-private'+SEP)) {params.privateMode=true;state.setPrivate(true);rest=rest.substring(('day-private'+SEP).length);}
   // `day-resource-site` is a provider's own site, policed by its base below; `day-resource` is a
   // provider attached to an ordinary view, which browses anywhere.
@@ -434,6 +498,12 @@ function update(id: number, cmd: string, arg: string): void {
     }
     return;
   }
+  // The app's answer to a file input: `<question><US><JSON {ok, paths}>`.
+  if (cmd === 'files') {
+    const separator: number = arg.indexOf('\u001F');
+    answerFiles(Number(arg.substring(0, separator)), arg.substring(separator + 1));
+    return;
+  }
   if (live === undefined) {
     return;
   }
@@ -462,6 +532,12 @@ function update(id: number, cmd: string, arg: string): void {
 
 function dispose(id: number): void {
   const live: DayWebViewInstance | undefined = instances.get(id);
+  // An unanswered file input goes with its view: ArkWeb waits on every one it asked about.
+  fileQuestions.forEach((waiting: FileQuestion, question: number) => {
+    if (waiting.view === id) {
+      answerFiles(question, '');
+    }
+  });
   if (live !== undefined) {
     instances.delete(id);
     live.controller.dispose();

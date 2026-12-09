@@ -96,6 +96,7 @@
 #include "xaml-strings.h"
 #include "resources.h"
 #include <winrt/Windows.System.h> // DispatcherQueue for desktop XAML Islands
+#include <functional> // std::function (devtools_call), on the system-XAML build too
 #include <memory>
 #include <vector>
 #include <algorithm>
@@ -194,6 +195,9 @@ struct WebViewCtx {
     std::vector<std::wstring> page_scripts;
     bool content_installed{};
     std::wstring pending_top;
+    // WebView::on_file_chooser: the app answers this view's file inputs (`apply_files`).
+    bool takes_files{};
+    wrl::ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> files_receiver;
 };
 
 // Hold COM objects on the UI apartment; workers only load immutable Rust bytes.
@@ -849,6 +853,100 @@ static void install_content(void *handle, WebViewCtx *c) {
     }
 }
 
+// ---- File inputs (docs/webview.md, "File inputs") ---------------------------
+//
+// WebView2 raises no event for a page's `<input type=file>`: it shows its own chooser. An app
+// that answers them itself (`WebView::on_file_chooser`) is served through the DevTools protocol
+// instead. The page domain reports each input in place of the chooser, `DOM.describeNode` reads
+// what the input accepts, and the answer sets the input's files. One callback for every view,
+// like the eval callback; a question is the engine's node id, kept until the app answers.
+static void (*g_files_cb)(uint64_t, uint64_t, const char *, bool) = nullptr;
+struct FileQuestion {
+    void *handle;
+    int node;
+};
+static std::map<uint64_t, FileQuestion> g_file_questions;
+static uint64_t g_next_file_question = 1;
+
+static void devtools_call(WebViewCtx *c, const wchar_t *method, std::wstring const &params,
+                          std::function<void(HRESULT, LPCWSTR)> done = {}) {
+    c->webview->CallDevToolsProtocolMethod(method, params.c_str(),
+        wrl::Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+            [done](HRESULT result, LPCWSTR json) -> HRESULT {
+                if (done)
+                    done(result, json);
+                return S_OK;
+            }).Get());
+}
+
+// `Page.fileChooserOpened`: `{frameId, mode, backendNodeId}`.
+static void file_input_opened(void *handle, std::wstring const &event) {
+    namespace JSON = winrt::Windows::Data::Json;
+    auto *c = find_ctx(handle);
+    if (!c || !c->webview || !c->takes_files || !c->id || !g_files_cb)
+        return;
+    int node = 0;
+    bool multiple = false;
+    try {
+        const auto params = JSON::JsonObject::Parse(event);
+        multiple = params.GetNamedString(L"mode", L"") == L"selectMultiple";
+        node = static_cast<int>(params.GetNamedNumber(L"backendNodeId", 0));
+    } catch (winrt::hresult_error const &) {
+        return;
+    }
+    if (!node)
+        return;
+    devtools_call(c, L"DOM.describeNode", L"{\"backendNodeId\":" + std::to_wstring(node) + L"}",
+        [handle, node, multiple](HRESULT result, LPCWSTR json) {
+            auto *cc = find_ctx(handle);
+            if (!cc || !cc->id || !g_files_cb)
+                return;
+            // The node's attributes are a flat list of names and values.
+            std::string accept;
+            if (SUCCEEDED(result) && json) {
+                try {
+                    const auto attributes = JSON::JsonObject::Parse(json).GetNamedObject(L"node")
+                        .GetNamedArray(L"attributes", JSON::JsonArray{});
+                    for (uint32_t i = 0; i + 1 < attributes.Size(); i += 2)
+                        if (attributes.GetStringAt(i) == L"accept")
+                            accept = to_utf8(attributes.GetStringAt(i + 1));
+                } catch (winrt::hresult_error const &) {
+                }
+            }
+            const uint64_t prompt = g_next_file_question++;
+            g_file_questions[prompt] = {handle, node};
+            g_files_cb(cc->id, prompt, accept.c_str(), multiple);
+        });
+}
+
+// Turns the interception on or off for this view, once its engine is up and again whenever the
+// node that mounts it changes its mind.
+static void apply_files(void *handle, WebViewCtx *c) {
+    if (!c->webview || (!c->takes_files && !c->files_receiver))
+        return;
+    if (!c->files_receiver) {
+        if (FAILED(c->webview->GetDevToolsProtocolEventReceiver(L"Page.fileChooserOpened", &c->files_receiver)) ||
+            !c->files_receiver)
+            return;
+        EventRegistrationToken token{};
+        c->files_receiver->add_DevToolsProtocolEventReceived(
+            wrl::Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+                [handle](ICoreWebView2 *, ICoreWebView2DevToolsProtocolEventReceivedEventArgs *args) -> HRESULT {
+                    LPWSTR json = nullptr;
+                    if (FAILED(args->get_ParameterObjectAsJson(&json)) || !json)
+                        return S_OK;
+                    const std::wstring event = json;
+                    CoTaskMemFree(json);
+                    file_input_opened(handle, event);
+                    return S_OK;
+                }).Get(), &token);
+        // The page domain reports nothing until it is enabled.
+        devtools_call(c, L"Page.enable", L"{}");
+    }
+    devtools_call(c, L"Page.setInterceptFileChooserDialog",
+                  c->takes_files ? L"{\"enabled\":true}" : L"{\"enabled\":false}");
+}
+
 static void on_engine_ready(void *handle, WebViewCtx *c2) {
     if (c2->transparent) {
 #ifdef DAY_WINUI
@@ -1132,6 +1230,7 @@ static void on_engine_ready(void *handle, WebViewCtx *c2) {
     apply_scripts(c2);
     if (c2->zoom != 1.0)
         apply_zoom(c2);
+    apply_files(c2->engine_handle, c2);
     install_content(handle, c2);
 }
 
@@ -1450,6 +1549,9 @@ void day_webview_xaml_release(void *handle) {
     auto *c = find_ctx(handle);
     if (!c) return;
     g_webviews.erase(handle);
+    // An unanswered file input goes with the view that asked.
+    for (auto it = g_file_questions.begin(); it != g_file_questions.end();)
+        it = it->second.handle == c->engine_handle ? g_file_questions.erase(it) : std::next(it);
     if (c->session) {
         c->id = 0;
         c->cb = nullptr;
@@ -1489,6 +1591,66 @@ void day_webview_xaml_forward(void *handle) {
     }
 }
 void day_webview_xaml_set_eval_cb(void (*cb)(uint64_t, uint64_t, const char *)) { g_eval_cb = cb; }
+void day_webview_xaml_set_files_cb(void (*cb)(uint64_t, uint64_t, const char *, bool)) { g_files_cb = cb; }
+// WebView::on_file_chooser, right after `day_webview_xaml_new`: whether this view's file inputs
+// come to the app. A retained session's engine takes the new node's choice.
+void day_webview_xaml_files(void *handle, bool takes) {
+    auto *c = find_ctx(handle);
+    if (!c)
+        return;
+    c->takes_files = takes;
+    apply_files(c->engine_handle, c);
+}
+// The app's answer to one file input: the chosen paths joined by U+001F, or none for a cancel.
+void day_webview_xaml_files_answer(uint64_t prompt, const char *files) {
+    namespace JSON = winrt::Windows::Data::Json;
+    auto it = g_file_questions.find(prompt);
+    if (it == g_file_questions.end())
+        return;
+    const FileQuestion question = it->second;
+    g_file_questions.erase(it);
+    auto *c = find_ctx(question.handle);
+    if (!c || !c->webview)
+        return;
+    const std::wstring node = L"\"backendNodeId\":" + std::to_wstring(question.node);
+    JSON::JsonArray paths;
+    const std::string list = files ? files : "";
+    for (size_t start = 0; start < list.size();) {
+        size_t end = list.find('\x1f', start);
+        if (end == std::string::npos)
+            end = list.size();
+        if (end > start)
+            paths.Append(JSON::JsonValue::CreateStringValue(hs(list.substr(start, end - start).c_str())));
+        start = end + 1;
+    }
+    if (paths.Size() > 0) {
+        devtools_call(c, L"DOM.setFileInputFiles",
+                      L"{\"files\":" + std::wstring(paths.Stringify().c_str()) + L"," + node + L"}");
+        return;
+    }
+    // The protocol has no answer that means "canceled", and an intercepted input never hears
+    // of one. The page gets the `cancel` event a closed chooser raises on the input.
+    void *handle = question.handle;
+    devtools_call(c, L"DOM.resolveNode", L"{" + node + L",\"objectGroup\":\"day-files\"}",
+        [handle](HRESULT result, LPCWSTR json) {
+            auto *cc = find_ctx(handle);
+            if (!cc || !cc->webview || FAILED(result) || !json)
+                return;
+            try {
+                JSON::JsonObject call;
+                call.Insert(L"objectId", JSON::JsonValue::CreateStringValue(
+                    JSON::JsonObject::Parse(json).GetNamedObject(L"object").GetNamedString(L"objectId")));
+                call.Insert(L"functionDeclaration", JSON::JsonValue::CreateStringValue(
+                    L"function(){this.dispatchEvent(new Event('cancel',{bubbles:true}))}"));
+                devtools_call(cc, L"Runtime.callFunctionOn", call.Stringify().c_str(),
+                    [handle](HRESULT, LPCWSTR) {
+                        if (auto *held = find_ctx(handle); held && held->webview)
+                            devtools_call(held, L"Runtime.releaseObjectGroup", L"{\"objectGroup\":\"day-files\"}");
+                    });
+            } catch (winrt::hresult_error const &) {
+            }
+        });
+}
 void day_webview_xaml_set_content_cbs(bool (*filter)(uint64_t, const char *, const char *, int, bool, const char *),
                                       void (*message)(uint64_t, const char *, const char *)) {
     g_filter_cb = filter;

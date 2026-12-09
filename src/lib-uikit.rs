@@ -230,6 +230,22 @@ define_class!(
             let fallback = fallback.map_or_default(std::string::ToString::to_string);
             duties::dialog(self.asking(web), DialogKind::Prompt, message, Some(fallback.clone()), frame, duties::Pending::Prompt(done.copy(), fallback));
         }
+        // An `<input type=file>`, on iOS 18.4 and later. WebKit shows Safari's chooser for a
+        // delegate without this method, so `respondsToSelector:` below owns up to it only for
+        // an app that answers file inputs itself (`WebView::on_file_chooser`).
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn open_panel(&self, web: &WKWebView, parameters: &AnyObject, _frame: &AnyObject, done: &block2::DynBlock<dyn Fn(*mut objc2_foundation::NSArray<NSURL>)>) {
+            duties::files(self.asking(web), parameters, done);
+        }
+        #[unsafe(method(respondsToSelector:))]
+        fn responds(&self, selector: objc2::runtime::Sel) -> bool {
+            if selector == objc2::sel!(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:) {
+                self.ivars().browse.get().files
+            } else {
+                // SAFETY: NSObject's own answer for every other selector.
+                unsafe { msg_send![super(self), respondsToSelector: selector] }
+            }
+        }
         #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
         fn challenge(&self, web: &WKWebView, challenge: &AnyObject, done: &block2::DynBlock<dyn Fn(isize, *mut AnyObject)>) {
             duties::challenge(self.asking(web), self.ivars().browse.get().auth, challenge, done);
@@ -533,7 +549,15 @@ fn make(_backend: &mut Uikit, p: &WebProps, id: NodeId) -> Retained<UIView> {
                 nav.ivars().node.set(id);
                 nav.ivars().external_links.set(p.external_links);
                 nav.ivars().scroll_reports.set(p.scroll_reports);
-                nav.ivars().browse.set(p.browse);
+                // WebKit asks which methods its UI delegate has when the delegate is set, and
+                // the answer for file inputs is this node's (`respondsToSelector:`).
+                if nav.ivars().browse.replace(p.browse).files != p.browse.files {
+                    // SAFETY: `view` is the session's live WKWebView, and `nav` its delegate.
+                    unsafe {
+                        let _: () = msg_send![&*view, setUIDelegate: std::ptr::null::<AnyObject>()];
+                        let _: () = msg_send![&*view, setUIDelegate: &**nav];
+                    }
+                }
                 nav.ivars().menu.replace(p.context_menu.clone());
                 (*nav.ivars().tabs.borrow_mut()).clone_from(&p.tabs);
                 // The node's settings: zoom at once, the rest from the next navigation on.
@@ -601,12 +625,14 @@ fn make(_backend: &mut Uikit, p: &WebProps, id: NodeId) -> Retained<UIView> {
             let _: () = msg_send![&*web,addGestureRecognizer:&*press];
         }
     }
+    // Before the delegate is set: WebKit asks then which methods it has, and whether it takes
+    // file inputs is this view's `browse.files` (`respondsToSelector:`).
+    nav.ivars().browse.set(p.browse);
     unsafe {
         let _: () = msg_send![&*web, setUIDelegate: &*nav];
     }
     nav.ivars().external_links.set(p.external_links);
     nav.ivars().scroll_reports.set(p.scroll_reports);
-    nav.ivars().browse.set(p.browse);
     nav.ivars()
         .provider
         .set(p.resources.as_ref().map_or(0, ResourceProvider::id));

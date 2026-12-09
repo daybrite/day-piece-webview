@@ -104,6 +104,12 @@ define_class!(
             let fallback = fallback.map_or_default(std::string::ToString::to_string);
             duties::dialog(self.asking(web), DialogKind::Prompt, message, Some(fallback.clone()), frame, duties::Pending::Prompt(done.copy(), fallback));
         }
+        // An `<input type=file>`: WebKit on macOS has no chooser of its own and takes the
+        // files from this method, or none when a delegate lacks it.
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn open_panel(&self, web: &WKWebView, parameters: &AnyObject, _frame: &AnyObject, done: &block2::DynBlock<dyn Fn(*mut objc2_foundation::NSArray<NSURL>)>) {
+            duties::files(self.asking(web), parameters, done);
+        }
         #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
         fn challenge(&self, web: &WKWebView, challenge: &AnyObject, done: &block2::DynBlock<dyn Fn(isize, *mut AnyObject)>) {
             duties::challenge(self.asking(web), self.ivars().browse.get().auth, challenge, done);

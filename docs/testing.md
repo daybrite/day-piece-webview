@@ -279,6 +279,38 @@ use the assigned URL, and disposing a view removes its listener. Day-News's
 `native-reader-interactions.yaml` checks that the notification arms visibility-triggered
 reader extraction in Chromium, as well as the native toolkits.
 
+## File input validation (2026-12-09)
+
+The demo's upload fixture page holds two file inputs, and
+[`dayscript/file-input.yaml`](../demo/dayscript/file-input.yaml) drives it. The script checks
+the support label and the page on every target. It presses the inputs only on the WebKit
+backends, where an evaluated script counts as the user's press. On the other engines the
+inputs were pressed with real input inside an emulator or virtual machine, or with a trusted
+click sent over the engine's debugging port, and the picker was answered with `day drive`.
+
+| Target | Script | Handler set | Handler not set |
+|---|---|---|---|
+| macos-appkit | 24/24, light and dark | Chose a file, canceled a chooser | Same path: Day's picker |
+| macos-gtk | 24/24 | Chose a file, canceled a chooser | Same path: Day's picker |
+| ios-uikit, iPhone 17 simulator, iOS 26.5 | 24/24 | Chose a file, canceled a chooser | Safari's chooser appeared |
+| android-material, Pixel / API 36 emulator | 13/13 | Tapped inputs: chose a file, canceled | Day's picker; a document picked in the system picker was read by the page |
+| linux-gtk, WebKitGTK 2.52 | 24/24 | Chose a file, canceled a chooser | WebKitGTK's dialog: the page read the typed file |
+| linux-qt, Qt WebEngine 6.9 | 13/13 | Trusted click: chose a file, canceled | Qt's dialog: the page read the typed file |
+| macos-qt, Qt WebEngine 6.12 | Not run | Trusted click: chose a file, canceled | Not run |
+| windows-winui, WebView2 158 | 13/13 | Mouse click: chose a file, canceled | WebView2's dialog: the page read the typed file |
+| web-dom, Chromium | 13/13 | No handler on the web | The browser's chooser, through Playwright: both inputs read the file |
+| harmony-arkui | Not run | Not run | Not run |
+
+Not covered:
+
+- **harmony-arkui.** The ArkTS and Rust sides compile and package (`day build`), and Clippy
+  passes. `onShowFileSelector` was not run on a device or an emulator.
+- **Day's real picker on iOS.** A driven session answers Day's document picker from the
+  script and never shows the system one, so the iOS handler path ran with scripted answers.
+- **WebView2 frames from another site.** The DevTools session the view uses covers the page's
+  own process. A file input inside a cross-site frame was not tested.
+- **The script in CI.** The workflow's `scripts` list names `dayscript/webview.yaml` only.
+
 ## Experimental Servo
 
 The opt-in [Servo walkthrough](../demo/experiments/servo.yaml) checks a real Servo user agent,

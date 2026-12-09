@@ -16,7 +16,7 @@ use day_spec::{Event, NodeId};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_foundation::{NSError, NSString, NSURL, NSURLRequest};
+use objc2_foundation::{NSArray, NSError, NSString, NSURL, NSURLRequest};
 
 use super::DialogKind;
 
@@ -73,6 +73,8 @@ pub(crate) enum Pending {
     /// `prompt()`, with the text OK returns when the app sends none.
     Prompt(RcBlock<dyn Fn(*mut NSString)>, String),
     Auth(RcBlock<dyn Fn(isize, *mut AnyObject)>),
+    /// The files for an `<input type=file>`: an array of file URLs, or nil for none.
+    Files(RcBlock<dyn Fn(*mut NSArray<NSURL>)>),
     /// Where a download goes, and the download it is for.
     Destination(RcBlock<dyn Fn(*mut NSURL)>),
     /// A file from the app's own resource provider, which WebKit cannot download: this piece
@@ -114,6 +116,20 @@ impl Pending {
                 // Going on without a credential loads the server's own "unauthorized" page.
                 _ => done.call((CHALLENGE_DEFAULT, std::ptr::null_mut())),
             },
+            Pending::Files(done) => {
+                if answer.ok && !answer.paths.is_empty() {
+                    let urls: Vec<Retained<NSURL>> = answer
+                        .paths
+                        .iter()
+                        .map(|path| NSURL::fileURLWithPath(&NSString::from_str(path)))
+                        .collect();
+                    let list = NSArray::from_retained_slice(&urls);
+                    done.call((Retained::as_ptr(&list).cast_mut(),));
+                } else {
+                    // Nil is the chooser's Cancel: the input keeps what it had.
+                    done.call((std::ptr::null_mut(),));
+                }
+            }
             Pending::Destination(done) => {
                 if let Some(path) = answer.paths.first().filter(|_| answer.ok) {
                     let url = NSURL::fileURLWithPath(&NSString::from_str(path));
@@ -221,6 +237,32 @@ pub(crate) fn dismiss_prompts(view: usize) {
     for id in mine {
         answer_prompt(id, "");
     }
+}
+
+/// `webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:`, which WebKit
+/// calls for an `<input type=file>`. On macOS a view whose delegate lacks it gives the page no
+/// file; on iOS (18.4 and later, where the method exists) such a view shows Safari's chooser.
+/// `WKOpenPanelParameters` says whether the input takes several files; the `accept` list is not
+/// part of it.
+pub(crate) fn files(
+    asking: Asking,
+    parameters: &AnyObject,
+    done: &block2::DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
+) {
+    // SAFETY: `parameters` is the `WKOpenPanelParameters` WebKit passed, whose
+    // `allowsMultipleSelection` is a BOOL property.
+    let multiple: bool = unsafe { msg_send![parameters, allowsMultipleSelection] };
+    ask(
+        asking.emit,
+        asking.node,
+        asking.view,
+        Pending::Files(done.copy()),
+        |id| super::browsing::PromptReport::Files {
+            id,
+            accept: Vec::new(),
+            multiple,
+        },
+    );
 }
 
 /// The address of the frame a script dialog came from (`WKFrameInfo.request.URL`).
@@ -436,6 +478,13 @@ pub(crate) fn cancel_download(id: u64) {
         end_download(&ended, super::DownloadEvent::Failed("canceled".into()));
     });
     let _: () = unsafe { msg_send![&download, cancel: &*done] };
+}
+
+/// Whether this system's `WebKit` asks its UI delegate about file inputs: always on macOS, and
+/// from iOS 18.4, where `WKOpenPanelParameters` arrived with the delegate method.
+#[cfg(target_os = "ios")]
+pub(crate) fn open_panel_available() -> bool {
+    objc2::runtime::AnyClass::get(c"WKOpenPanelParameters").is_some()
 }
 
 /// Whether this system has `WKDownload` (iOS 14.5, macOS 11.3).

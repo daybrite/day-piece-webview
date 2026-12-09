@@ -33,6 +33,10 @@ unsafe extern "C" {
         filter: extern "C" fn(u64, *const c_char, *const c_char, i32, bool, *const c_char) -> bool,
         message: extern "C" fn(u64, *const c_char),
     );
+    fn day_webview_set_files_cb(cb: extern "C" fn(u64, u64, *const c_char, bool));
+    fn day_webview_set_files(w: *mut c_void, takes: bool);
+    fn day_webview_files_answer(prompt: u64, files: *const c_char);
+    fn day_webview_files_dismiss(w: *mut c_void);
     fn day_webview_content(w: *mut c_void, hooks: u64, scripts: *const c_char);
     fn day_webview_run(w: *mut c_void, script: *const c_char);
     fn day_webview_load_initial(w: *mut c_void, url: *const c_char);
@@ -205,6 +209,25 @@ extern "C" fn on_message(id: u64, envelope: *const c_char) {
 
 /// The page scripts as the shim's JSON: the dayMessage shim over the console bridge, user styles
 /// as scripts (QtWebEngine has no user style sheets), then the app's scripts.
+/// A page's file input asking for files (docs/webview.md, "File inputs"): `accept` is the
+/// input's list joined by the unit separator. The page waits in the shim until
+/// `WebPatch::PromptAnswer` brings the files.
+extern "C" fn on_files(id: u64, prompt: u64, accept: *const c_char, multiple: bool) {
+    let accept = text(accept)
+        .split(super::SEP)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect();
+    day_toolkit_qt::emit(
+        NodeId(id),
+        super::browsing::prompt_event(&super::browsing::PromptReport::Files {
+            id: prompt,
+            accept,
+            multiple,
+        }),
+    );
+}
+
 fn scripts_json(content: &PageContent) -> String {
     let scripts = content.page_scripts(
         super::content::Transport::Envelope("(t=>console.debug('\\u0002dayMessage'+t))"),
@@ -235,6 +258,7 @@ fn make(_backend: &mut Qt, p: &WebProps, id: NodeId) -> QtHandle {
         day_webview_set_eval_cb(on_eval);
         day_webview_set_state_cb(on_state);
         day_webview_set_content_cbs(on_filter, on_message);
+        day_webview_set_files_cb(on_files);
     });
     // Inline mode (docs/webview.md): the asset tree is compiled into the qrc blob
     // (`:/day/assets/<path>`, resources/qt.rs), and QWebEngine reads the qrc scheme natively,
@@ -279,6 +303,8 @@ fn make(_backend: &mut Qt, p: &WebProps, id: NodeId) -> QtHandle {
             has_content,
         )
     });
+    // SAFETY: `handle` is the container `day_webview_new` just returned.
+    unsafe { day_webview_set_files(handle.0, p.browse.files) };
     if has_content {
         // Hooks and scripts first, so the first page is filtered and scripted. A retained
         // session's view (which `day_webview_new` re-attached without loading) only takes the
@@ -333,11 +359,19 @@ fn update(_backend: &mut Qt, h: &QtHandle, patch: &WebPatch) {
                 h.0,
                 cstr(&super::content::reply_script(*id, reply.as_deref())).as_ptr(),
             ),
+            // The only question this arm asks is a file input's: the chosen paths, or none.
+            WebPatch::PromptAnswer { id, answer } => {
+                let answer = super::browsing::Answer::parse(answer);
+                let files = if answer.ok {
+                    answer.paths.join(&super::SEP.to_string())
+                } else {
+                    String::new()
+                };
+                day_webview_files_answer(*id, cstr(&files).as_ptr());
+            }
             // WebKit's rule lists; Qt filters through `request_filter`. QtWebEngine asks the
             // user about capture devices through its own permission flow.
-            WebPatch::ContentRules(_)
-            | WebPatch::MediaDecision { .. }
-            | WebPatch::PromptAnswer { .. } => {}
+            WebPatch::ContentRules(_) | WebPatch::MediaDecision { .. } => {}
             WebPatch::Load(url) => day_webview_load(h.0, cstr(url).as_ptr()),
             WebPatch::Back => day_webview_back(h.0),
             WebPatch::Forward => day_webview_forward(h.0),
@@ -355,6 +389,12 @@ fn update(_backend: &mut Qt, h: &QtHandle, patch: &WebPatch) {
     }
 }
 
+/// The node is going away: a file input its page still waits on gets no file.
+fn release(_backend: &mut Qt, h: &QtHandle) {
+    // SAFETY: `h` is the live container `make` returned; the toolkit deletes it after this.
+    unsafe { day_webview_files_dismiss(h.0) };
+}
+
 day_spec::renderer!(day_toolkit_qt::RENDERERS, Qt,
     kind: KIND, props: WebProps, patch: WebPatch,
-    make: make, update: update, measure: day_spec::fill_measure);
+    make: make, update: update, measure: day_spec::fill_measure, release: release);

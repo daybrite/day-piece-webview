@@ -30,6 +30,22 @@ the existing JavaScript/resource checks. History checks apply only to native ren
 `build/day/screenshots/<target>/`. See [testing and CI](../docs/testing.md) for exact coverage,
 known failures, and missing cases. [src/lib.rs](src/lib.rs) shows the application API in use.
 
+## File inputs
+
+The testing drawer's Fixture pages button opens a start page whose File upload link leads to a
+page with two file inputs. The page reads the files it is given and sends them nowhere, so it
+shows the name, size, and first bytes of each. The drawer's "Answer file inputs in the app"
+switch decides who serves them: on, the demo's `on_file_chooser` handler shows Day's file
+picker and counts the requests; off, the engine's own chooser appears where the engine has one.
+
+The [file input script](dayscript/file-input.yaml) checks the support label and the page on
+every target. On the WebKit backends (macOS, iOS, and Linux GTK) it also presses each input,
+answers Day's picker with a sample file the demo writes at launch, and cancels the second one.
+
+```sh
+day launch -p macos-appkit --script dayscript/file-input.yaml
+```
+
 ## Build against a local Day checkout
 
 ```sh

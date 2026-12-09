@@ -1,0 +1,41 @@
+# Copyright © The Daybrite Project
+# SPDX-License-Identifier: MPL-2.0
+name: file-input
+description: Choose a file in a page's file input, through the picker the view shows for it.
+flow:
+  - web_eval: { id: webview, script: "document.readyState", text: "complete", timeout_secs: 30 }
+  - wait_idle: {}
+  - tap: { id: webview_tools }
+  # Whether a page's file input can reach the app. A browser shows its own chooser and tells
+  # the app nothing.
+  - assert_text: { id: webview_file_support, key: support_native, skip_on: [dom] }
+  - assert_text: { id: webview_file_support, key: support_unsupported, only_on: [dom] }
+  - tap: { id: fixture_demo }
+  - web_eval: { id: webview, script: "document.title", text: "Fixture start page", timeout_secs: 30 }
+  - web_eval: { id: webview, script: "document.getElementById('upload').click(); 'clicked'", text: "clicked" }
+  - web_eval: { id: webview, script: "document.title", text: "Fixture upload page", timeout_secs: 30 }
+  - web_eval: { id: webview, script: "document.body.dataset.files", text: "" }
+  - assert_text: { id: webview_file_requests, key: file_requests, args: { count: 0 } }
+  - screenshot: { name: file-input, title: "A page with file inputs" }
+
+  # An engine opens a file chooser only for the user's own press. WebKit runs an evaluated
+  # script as one, so these steps press the input there. Chromium engines (Qt, Android,
+  # WebView2) and ArkWeb do not, and need a real press, which a script cannot give.
+  #
+  # The input that takes several files: the view asks the app, the app shows Day's picker, and
+  # the script answers it with the sample file the demo wrote at launch.
+  - web_eval: { id: webview, script: "if (!window.askedMany) { window.askedMany = 1; document.getElementById('many').click(); } 'pressed'", text: "pressed", only_on: [appkit, uikit, gtk] }
+  - assert_presented: { only_on: [appkit, uikit, gtk] }
+  - respond: { path: "webview-demo-upload.txt", only_on: [appkit, uikit, gtk] }
+  - web_eval: { id: webview, script: "document.body.dataset.files", text: "many webview-demo-upload.txt=26:Day web view upload sample", timeout_secs: 15, only_on: [appkit, uikit, gtk] }
+  - assert_text: { id: webview_file_requests, key: file_requests, args: { count: 1 }, only_on: [appkit, uikit, gtk] }
+  - screenshot: { name: file-input-chosen, title: "The page read the chosen file", only_on: [appkit, uikit, gtk] }
+
+  # The single-file input, dismissed: the page hears a cancel.
+  - web_eval: { id: webview, script: "if (!window.askedOne) { window.askedOne = 1; document.getElementById('one').click(); } 'pressed'", text: "pressed", only_on: [appkit, uikit, gtk] }
+  - assert_presented: { only_on: [appkit, uikit, gtk] }
+  - respond: { dismiss: true, only_on: [appkit, uikit, gtk] }
+  - web_eval: { id: webview, script: "document.body.dataset.files", text: "one canceled", timeout_secs: 15, only_on: [appkit, uikit, gtk] }
+  - assert_text: { id: webview_file_requests, key: file_requests, args: { count: 2 }, only_on: [appkit, uikit, gtk] }
+  - assert_not_presented: {}
+  - assert_no_placeholders: {}
