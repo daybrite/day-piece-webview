@@ -7,6 +7,12 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 ## Unreleased
 
+- New: `WebView::runs_unseen(true)` keeps a page running while its view is not on screen.
+  WebKit suspends the process of a page nobody can see a few seconds after its load ends (a
+  window behind another, a sleeping display), which stopped a script that was waiting on a
+  timer or a request, and it runs such a page's requests at background priority. On macOS
+  and iOS. On macOS the app is also kept out of App Nap while the view exists: a napping
+  app does not run at all while other work keeps the processors busy.
 - Fix: an `<input type=file>` works in a view on macOS (AppKit and macOS GTK). WebKit has no
   chooser of its own there and treated every file input as canceled, so a page's upload button
   did nothing. The view now shows Day's file picker, as it does on Android.

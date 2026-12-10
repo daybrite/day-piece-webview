@@ -209,6 +209,9 @@ define_class!(
         // required.
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: *mut AnyObject) {
+            if self.ivars().browse.get().runs_unseen {
+                super::storage_apple::keep_awake(web_view);
+            }
             if let Some(url) = current_url(web_view) {
                 day_toolkit_uikit::emit(self.ivars().node.get(), Event::custom("webview:url", url));
             }
@@ -579,6 +582,9 @@ fn make(_backend: &mut Uikit, p: &WebProps, id: NodeId) -> Retained<UIView> {
     let config =
         super::resources_apple::configuration(p.resources.as_ref().map(ResourceProvider::id), mtm);
     super::storage_apple::configure(&config, &p.profile);
+    if p.browse.runs_unseen {
+        super::storage_apple::keep_running(&config);
+    }
     duties::configure_user_agent(&config, &p.user_agent);
     if p.tabs.is_some() {
         unsafe {

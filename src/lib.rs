@@ -327,9 +327,9 @@ pub struct WebProps {
     /// [`WebView::user_script`], [`WebView::on_script_message`]). Rule list changes arrive as
     /// [`WebPatch::ContentRules`].
     pub content: PageContent,
-    /// Which browser duties the app takes on, and edge-swipe navigation
-    /// ([`WebView::on_auth`], [`WebView::on_download`], [`WebView::on_renderer_gone`],
-    /// [`WebView::swipe_navigation`]).
+    /// Which browser duties the app takes on, edge-swipe navigation, and whether the page runs
+    /// while the view is unseen ([`WebView::on_auth`], [`WebView::on_download`],
+    /// [`WebView::on_renderer_gone`], [`WebView::swipe_navigation`], [`WebView::runs_unseen`]).
     pub browse: BrowseProps,
     /// What the view tells sites it is ([`WebView::user_agent`]), fixed when the view is
     /// created.
@@ -1546,6 +1546,7 @@ pub struct WebView {
     on_app_link: Option<LinkDecider>,
     browse: browsing::Handlers,
     swipe_navigation: bool,
+    runs_unseen: bool,
     user_agent: UserAgent,
 }
 
@@ -1597,6 +1598,7 @@ pub fn web_view(url: impl Binding<String>) -> WebView {
         on_app_link: None,
         browse: browsing::Handlers::default(),
         swipe_navigation: false,
+        runs_unseen: false,
         user_agent: UserAgent::Engine,
     }
 }
@@ -1972,6 +1974,25 @@ impl WebView {
         self.swipe_navigation = on;
         self
     }
+    /// The page keeps running while the view is not on screen: behind another window, in a
+    /// window on a sleeping display, or drawn where nothing shows it.
+    ///
+    /// WebKit suspends the process of a page nobody can see a few seconds after its load ends,
+    /// and a script that was waiting on a timer or a request stops there until the view shows
+    /// again. That is right for a browser's background tab. It is wrong for a view that does
+    /// its work unseen, such as one that reads a page for the app. With this the page is not
+    /// suspended, and its timers and requests run as they do on screen. That costs the power
+    /// WebKit would have saved, so ask for it on a view that exists only while it has work.
+    /// It is read when the view is created. WebKit honors it on macOS and iOS; the other
+    /// engines have no such setting (docs/webview.md).
+    ///
+    /// On macOS the app is also kept out of App Nap for as long as the view exists. A napping
+    /// app's main thread, which answers every WebKit callback, does not run while other work
+    /// keeps the processors busy.
+    pub fn runs_unseen(mut self, on: bool) -> Self {
+        self.runs_unseen = on;
+        self
+    }
 }
 
 /// Hand an address no engine loads to the program that opens it: `mailto:`, `tel:`, an app's
@@ -2111,6 +2132,7 @@ impl Piece for WebView {
             on_app_link,
             browse,
             swipe_navigation,
+            runs_unseen,
             user_agent,
         } = self;
         let settings = WebSettings {
@@ -2216,7 +2238,7 @@ impl Piece for WebView {
             } else {
                 content
             },
-            browse: browse.props(swipe_navigation),
+            browse: browse.props(swipe_navigation, runs_unseen),
             user_agent,
         };
         // A web view has no intrinsic size; it fills whatever space its container offers.

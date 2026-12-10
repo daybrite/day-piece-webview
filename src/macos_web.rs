@@ -49,6 +49,44 @@ struct NavIvars {
     browse: Cell<BrowseProps>,
     /// The view's resource provider (`0` for none), which serves the app's own namespace.
     provider: Cell<u64>,
+    /// Held for as long as a view that works unseen exists (`WebView::runs_unseen`).
+    awake: RefCell<Option<Activity>>,
+}
+
+/// An `NSProcessInfo` activity, ended when dropped: what keeps macOS from napping the app
+/// while a view that works unseen exists (`WebView::runs_unseen`).
+///
+/// App Nap lowers the priority of an app with no window on screen. Its main thread answers
+/// every WebKit callback, and at that priority it gets no time at all while other work keeps
+/// the processors busy: a napping app was measured stopped for all of a 25-second load, where
+/// one holding this activity paused 3 seconds at most. The user-initiated kind is the one that
+/// restores the priority (the background kind restores only the timers), and this form of it
+/// still lets an idle Mac sleep.
+struct Activity(Retained<AnyObject>);
+
+impl Activity {
+    fn begin() -> Self {
+        // `NSActivityUserInitiatedAllowingIdleSystemSleep`.
+        const OPTIONS: u64 = 0x00FF_FFFF;
+        let reason = NSString::from_str("reading a page that is not on screen");
+        // SAFETY: `processInfo` is the shared `NSProcessInfo`, and
+        // `beginActivityWithOptions:reason:` takes an `NSActivityOptions` (a `uint64_t`) and a
+        // string, and returns the object that stands for the activity.
+        unsafe {
+            let info: Retained<AnyObject> = msg_send![objc2::class!(NSProcessInfo), processInfo];
+            Self(msg_send![&*info, beginActivityWithOptions: OPTIONS, reason: &*reason])
+        }
+    }
+}
+
+impl Drop for Activity {
+    fn drop(&mut self) {
+        // SAFETY: `endActivity:` takes the object `beginActivityWithOptions:reason:` returned.
+        unsafe {
+            let info: Retained<AnyObject> = msg_send![objc2::class!(NSProcessInfo), processInfo];
+            let _: () = msg_send![&*info, endActivity: &*self.0];
+        }
+    }
 }
 
 define_class!(
@@ -149,6 +187,9 @@ define_class!(
         // Fired when a navigation completes: reports the new URL back to the piece.
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            if self.ivars().browse.get().runs_unseen {
+                super::storage_apple::keep_awake(web_view);
+            }
             if let Some(url) = current_url(web_view) {
                 (self.ivars().emit)(self.ivars().node.get(), Event::custom("webview:url", url));
             }
@@ -392,6 +433,7 @@ impl WebNav {
             javascript: Cell::new(true),
             browse: Cell::new(BrowseProps::default()),
             provider: Cell::new(0),
+            awake: RefCell::new(None),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -495,6 +537,8 @@ pub(crate) fn make(
         return view;
     }
 
+    // First, so that the rest of this already runs at the app's full priority.
+    let awake = p.browse.runs_unseen.then(Activity::begin);
     // SAFETY: creates a WKWebView with a default configuration on the main thread.
     let config =
         super::resources_apple::configuration(p.resources.as_ref().map(ResourceProvider::id), mtm);
@@ -502,6 +546,9 @@ pub(crate) fn make(
         context_apple::install(&config, false);
     }
     super::storage_apple::configure(&config, &p.profile);
+    if p.browse.runs_unseen {
+        super::storage_apple::keep_running(&config);
+    }
     duties::configure_user_agent(&config, &p.user_agent);
     let this = TabWebView::alloc(mtm).set_ivars(());
     let web: Retained<TabWebView> = unsafe {
@@ -520,6 +567,7 @@ pub(crate) fn make(
         }
     }
     let nav = WebNav::new(mtm, id, emit);
+    nav.ivars().awake.replace(awake);
     nav.ivars().external_links.set(p.external_links);
     nav.ivars().browse.set(p.browse);
     nav.ivars()
@@ -771,6 +819,10 @@ pub(crate) fn release(h: &Retained<NSView>) {
     // WebKit is still waiting on whatever this view asked and nobody answered.
     duties::dismiss_prompts(key);
     let nav = DELEGATES.with(|m| m.borrow_mut().remove(&key));
+    if let Some(nav) = &nav {
+        // The view's work is over, whoever else may still hold its delegate.
+        nav.ivars().awake.take();
+    }
     if let (Some(nav), Some(web)) = (nav, h.downcast_ref::<WKWebView>()) {
         super::storage_apple::unobserve_state(web, &nav);
     }

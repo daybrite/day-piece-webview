@@ -574,6 +574,7 @@ web_view(url)
     .on_renderer_gone(|_| rebuild_the_view())
     .on_app_link(|url| LinkPolicy::OpenSystem)
     .swipe_navigation(true)
+    .runs_unseen(true)
 ```
 
 Every question hands the app a responder. Answer it once; a responder dropped unanswered
@@ -738,6 +739,34 @@ the app to load.
 from the screen's edges on iOS and with two fingers on a Mac trackpad. A view browsing the web
 on Android pinches to zoom where the page allows it; a bundled site keeps the scale it was
 designed for. Video plays inline on iPhone rather than taking over the screen.
+
+### A view that works unseen
+
+WebKit suspends the process of a page nobody can see. A view counts as unseen when another
+window covers its window, when the display sleeps, or when it is in no window at all. The
+suspension comes about three seconds after the page's load ends, and again as soon as each
+`JsHandle::eval` call returns. A script that was waiting on a timer or a request stops in the
+middle and goes on only when the view shows again.
+
+That saves power for a browser's background tab. A view that does its work unseen, such as one
+that reads a page for the app, asks for `.runs_unseen(true)`. Its page is then not suspended,
+and its timers and requests run as they do on screen. The setting is read when the view is
+created. It costs the power WebKit would have saved, so ask for it on a view that exists only
+while it has work.
+
+Two things make it up on macOS and iOS. WebKit's `inactiveSchedulingPolicy` is set to none,
+which stops the suspension (macOS 14 and iOS 17). The view also waits on a script call in each
+page it loads, because WebKit keeps a page's process and its network process at foreground
+priority for as long as the app waits on one. Without that, an unseen page's requests go
+through a network process that runs at background priority, and an answer can sit there for
+a minute. The other engines have no such setting.
+
+On macOS the app also holds an `NSProcessInfo` activity for as long as the view exists. App Nap
+lowers the priority of an app that has no window on screen, and the app's main thread answers
+every WebKit callback. At that priority it gets no time while other work keeps the processors
+busy: a napping app was measured stopped for all of a 25-second load, where one holding the
+activity paused three seconds at most. The activity is the user-initiated kind that still lets
+an idle Mac sleep. It ends when the view goes away, and the app can nap again.
 
 ### The user agent
 

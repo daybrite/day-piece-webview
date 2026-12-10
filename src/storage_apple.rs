@@ -112,6 +112,65 @@ pub(crate) fn webpage_preferences(preferences: &AnyObject, desktop: bool, javasc
     }
 }
 
+/// Keep a page's process from being suspended while its view is unseen
+/// (`WebView::runs_unseen`), on the configuration a view is about to be created with.
+///
+/// WebKit asks the process of a page that is not visible to suspend about three seconds after
+/// its load ends, and again as soon as each `evaluateJavaScript` call returns, so a script
+/// that awaits a timer or a request stops in the middle. `inactiveSchedulingPolicy` is the
+/// public setting for it, and `WKInactiveSchedulingPolicyNone` (2) applies no suspension.
+/// Public from macOS 14 and iOS 17; an older WebKit keeps its own behavior.
+pub(crate) fn keep_running(config: &AnyObject) {
+    // SAFETY: `config` is a `WKWebViewConfiguration`, whose `preferences` is never nil, and the
+    // setter takes an `NSInteger` and is sent only where the class has it.
+    unsafe {
+        let preferences: Retained<AnyObject> = msg_send![config, preferences];
+        let available: bool =
+            msg_send![&*preferences, respondsToSelector: objc2::sel!(setInactiveSchedulingPolicy:)];
+        if available {
+            let _: () = msg_send![&*preferences, setInactiveSchedulingPolicy: 2isize];
+        }
+    }
+}
+
+/// Keep an unseen page's processes at the priority of a page on screen
+/// (`WebView::runs_unseen`), for the document that has just finished loading.
+///
+/// A page that is not suspended still runs at background priority while nobody can see it,
+/// and so does WebKit's network process once no page of its is visible. Requests then wait on
+/// that process's delayed timers: one answer in a reading of four was seen to take a minute.
+/// WebKit holds the page, the network and the GPU process at foreground priority for as long
+/// as the app waits on a script call (its log names the activity
+/// `WebPageProxy::runJavaScriptInFrameInScriptWorld`). So the view waits on one that does not
+/// come back: a promise kept reachable from the client world, which the page's own scripts
+/// cannot see. The call ends with its document, and the next document's load starts another.
+/// `callAsyncJavaScript` is public from macOS 11 and iOS 14.
+pub(crate) fn keep_awake(web: &AnyObject) {
+    // SAFETY: `web` is a `WKWebView` on the main thread. The call is sent only where the class
+    // has it, a nil `arguments` and a nil frame are what its header allows, and WebKit copies
+    // the block before returning.
+    unsafe {
+        let available: bool = msg_send![web, respondsToSelector: objc2::sel!(callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:)];
+        if !available {
+            return;
+        }
+        let world: Retained<AnyObject> =
+            msg_send![objc2::class!(WKContentWorld), defaultClientWorld];
+        let body = NSString::from_str(
+            "await new Promise((resolve) => { globalThis.__dayRunsUnseen = resolve; })",
+        );
+        let done = RcBlock::new(|_result: *mut AnyObject, _error: *mut AnyObject| {});
+        let _: () = msg_send![
+            web,
+            callAsyncJavaScript: &*body,
+            arguments: std::ptr::null::<AnyObject>(),
+            inFrame: std::ptr::null::<AnyObject>(),
+            inContentWorld: &*world,
+            completionHandler: &*done
+        ];
+    }
+}
+
 /// The page state `WKWebView` holds right now: shared by the KVO reports and the
 /// `navigation_state` data request.
 pub(crate) fn page_state(web: &AnyObject) -> PageState {

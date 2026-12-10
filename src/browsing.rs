@@ -903,18 +903,22 @@ pub struct BrowseProps {
     pub renderer_gone: bool,
     /// Swiping from a screen edge goes back and forward ([`crate::WebView::swipe_navigation`]).
     pub swipe_navigation: bool,
+    /// The page keeps running while the view is not on screen
+    /// ([`crate::WebView::runs_unseen`]); without it WebKit suspends the page.
+    pub runs_unseen: bool,
     /// The app answers file inputs ([`crate::WebView::on_file_chooser`]); without it an engine
     /// that has a file chooser of its own shows that one.
     pub files: bool,
 }
 
 impl Handlers {
-    pub(crate) fn props(&self, swipe_navigation: bool) -> BrowseProps {
+    pub(crate) fn props(&self, swipe_navigation: bool, runs_unseen: bool) -> BrowseProps {
         BrowseProps {
             auth: self.auth.is_some(),
             downloads: self.download.is_some(),
             renderer_gone: self.renderer_gone.is_some(),
             swipe_navigation,
+            runs_unseen,
             files: self.file_chooser.is_some(),
         }
     }
