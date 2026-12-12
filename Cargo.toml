@@ -124,7 +124,7 @@ required-features = ["appkit"]
 java = ["src/DayWebView.java", "src/DayWebContentType.java"]
 # Gradle dependency coordinates added to the app module. android.webkit.WebView is a framework
 # widget, so no extra dependency is required.
-gradle-dependencies = ["androidx.webkit:webkit:1.14.0"]
+gradle-dependencies = ["androidx.webkit:webkit:1.18.0"]
 # Extra Maven repositories (URLs) for dependencies not on google()/mavenCentral().
 gradle-repositories = []
 # Android manifest <uses-permission>s the piece needs, merged into the app manifest by `day build`
