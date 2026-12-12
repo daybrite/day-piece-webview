@@ -1084,115 +1084,124 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
         ))
         .spacing(8.0)
         .padding(Insets::symmetric(10.0, 6.0)),
+        // The panel scrolls within a cap, so the page above it keeps its share of a phone screen
+        // (Servo does not start a view laid out at no height).
         when(
             move || tools.get(),
             move || {
-                column((
+                scroll(
                     column((
+                        column((
+                            labeled(
+                                res::str::support_remote(),
+                                support_label(support(), day::id!(webview_support)),
+                            ),
+                            labeled(
+                                res::str::support_inline(),
+                                support_label(inline_support(), day::id!(webview_inline_support)),
+                            ),
+                            labeled(
+                                res::str::support_eval(),
+                                support_label(eval_support(), day::id!(webview_eval_support)),
+                            ),
+                            labeled(
+                                res::str::support_file_chooser(),
+                                support_label(
+                                    file_chooser_support(),
+                                    day::id!(webview_file_support),
+                                ),
+                            ),
+                        ))
+                        .spacing(4.0),
+                        // The same switch as Tabs > Show Tab Controls, for the platforms whose
+                        // walkthroughs have no menu bar to reach it through.
                         labeled(
-                            res::str::support_remote(),
-                            support_label(support(), day::id!(webview_support)),
+                            res::str::show_tab_controls(),
+                            toggle(tabs.controls).id(day::id!(tab_controls)),
                         ),
                         labeled(
-                            res::str::support_inline(),
-                            support_label(inline_support(), day::id!(webview_inline_support)),
+                            res::str::file_hook(),
+                            toggle(file_hook).id(tab_widget_id!(
+                                tab_number,
+                                webview_file_hook,
+                                webview_file_hook_tab
+                            )),
                         ),
-                        labeled(
-                            res::str::support_eval(),
-                            support_label(eval_support(), day::id!(webview_eval_support)),
-                        ),
-                        labeled(
-                            res::str::support_file_chooser(),
-                            support_label(file_chooser_support(), day::id!(webview_file_support)),
-                        ),
-                    ))
-                    .spacing(4.0),
-                    // The same switch as Tabs > Show Tab Controls, for the platforms whose
-                    // walkthroughs have no menu bar to reach it through.
-                    labeled(
-                        res::str::show_tab_controls(),
-                        toggle(tabs.controls).id(day::id!(tab_controls)),
-                    ),
-                    labeled(
-                        res::str::file_hook(),
-                        toggle(file_hook).id(tab_widget_id!(
-                            tab_number,
-                            webview_file_hook,
-                            webview_file_hook_tab
-                        )),
-                    ),
-                    row((
-                        text_field(script)
-                            .placeholder(res::str::js_hint())
-                            .id(tab_widget_id!(tab_number, webview_js, webview_js_tab))
-                            .grow(Dimension::Width),
-                        button(res::str::js_run())
-                            .action(move || {
-                                day::task(async move {
-                                    let text = match browser.js.eval(script.get_untracked()).await {
-                                        Ok(json) => json,
-                                        Err(_) => res::str::js_failed().format(),
-                                    };
-                                    answer.set(text);
-                                });
-                            })
-                            .enabled(|| eval_support() == Support::Native)
+                        row((
+                            text_field(script)
+                                .placeholder(res::str::js_hint())
+                                .id(tab_widget_id!(tab_number, webview_js, webview_js_tab))
+                                .grow(Dimension::Width),
+                            button(res::str::js_run())
+                                .action(move || {
+                                    day::task(async move {
+                                        let text =
+                                            match browser.js.eval(script.get_untracked()).await {
+                                                Ok(json) => json,
+                                                Err(_) => res::str::js_failed().format(),
+                                            };
+                                        answer.set(text);
+                                    });
+                                })
+                                .enabled(|| eval_support() == Support::Native)
+                                .id(tab_widget_id!(
+                                    tab_number,
+                                    webview_js_run,
+                                    webview_js_run_tab
+                                )),
+                        ))
+                        .spacing(8.0),
+                        label(move || answer.get())
+                            .font(Font::Footnote)
+                            .single_line()
                             .id(tab_widget_id!(
                                 tab_number,
-                                webview_js_run,
-                                webview_js_run_tab
+                                webview_js_result,
+                                webview_js_result_tab
                             )),
-                    ))
-                    .spacing(8.0),
-                    label(move || answer.get())
-                        .font(Font::Footnote)
-                        .single_line()
-                        .id(tab_widget_id!(
-                            tab_number,
-                            webview_js_result,
-                            webview_js_result_tab
-                        )),
-                    label(move || {
-                        let page = browser.page.get();
-                        let flag = |b: bool| if b { "yes" } else { "no" };
-                        res::str::page_summary(res::str::PageSummary {
-                            progress: (page.progress * 100.0).round() as i64,
-                            back: flag(page.can_go_back),
-                            forward: flag(page.can_go_forward),
+                        label(move || {
+                            let page = browser.page.get();
+                            let flag = |b: bool| if b { "yes" } else { "no" };
+                            res::str::page_summary(res::str::PageSummary {
+                                progress: (page.progress * 100.0).round() as i64,
+                                back: flag(page.can_go_back),
+                                forward: flag(page.can_go_forward),
+                            })
+                            .format()
                         })
-                        .format()
-                    })
-                    .font(Font::Footnote)
-                    .single_line()
-                    .id(tab_widget_id!(
-                        tab_number,
-                        webview_page_summary,
-                        webview_page_summary_tab
-                    )),
-                    label(move || snapshot.get())
                         .font(Font::Footnote)
                         .single_line()
                         .id(tab_widget_id!(
                             tab_number,
-                            webview_snapshot_result,
-                            webview_snapshot_result_tab
+                            webview_page_summary,
+                            webview_page_summary_tab
                         )),
-                    label(move || {
-                        let route = browser.received.get();
-                        if route.is_empty() {
-                            res::str::link_none().format()
-                        } else {
-                            res::str::link_received(route).format()
-                        }
-                    })
-                    .font(Font::Footnote)
-                    .single_line()
-                    .id(tab_widget_id!(
-                        tab_number,
-                        webview_link,
-                        webview_link_tab
-                    )),
-                    label(move || res::str::file_requests(i64::from(file_requests.get())).format())
+                        label(move || snapshot.get())
+                            .font(Font::Footnote)
+                            .single_line()
+                            .id(tab_widget_id!(
+                                tab_number,
+                                webview_snapshot_result,
+                                webview_snapshot_result_tab
+                            )),
+                        label(move || {
+                            let route = browser.received.get();
+                            if route.is_empty() {
+                                res::str::link_none().format()
+                            } else {
+                                res::str::link_received(route).format()
+                            }
+                        })
+                        .font(Font::Footnote)
+                        .single_line()
+                        .id(tab_widget_id!(
+                            tab_number,
+                            webview_link,
+                            webview_link_tab
+                        )),
+                        label(move || {
+                            res::str::file_requests(i64::from(file_requests.get())).format()
+                        })
                         .font(Font::Footnote)
                         .single_line()
                         .id(tab_widget_id!(
@@ -1200,84 +1209,86 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                             webview_file_requests,
                             webview_file_requests_tab
                         )),
-                    row((
-                        button(res::str::home_next())
-                            .icon(Symbol::Forward)
-                            .icon_only()
-                            .compact()
-                            .enabled(move || browser.source.get() == Source::Home)
-                            .action(move || {
-                                // Use an application navigation, like entering a URL. A script's
-                                // synthetic link click has no user activation and Chromium can
-                                // deliberately exclude its starting page from Back/Forward.
-                                day::task(async move {
-                                    if let Ok(json) = browser
-                                        .js
-                                        .eval("document.getElementById('next-link').href")
-                                        .await
-                                        && let Ok(url) = serde_json::from_str::<String>(&json)
-                                    {
-                                        browser.location.set(url);
-                                        browser.go.notify();
-                                    }
-                                });
-                            })
-                            .id(tab_widget_id!(
-                                tab_number,
-                                webview_next_page,
-                                webview_next_page_tab
-                            )),
-                        button(res::str::resource_demo())
-                            .action(move || {
-                                browser.location.set(String::new());
-                                browser.source.set(
-                                    if browser.source.get_untracked() == Source::Resources {
-                                        Source::Home
-                                    } else {
-                                        Source::Resources
-                                    },
-                                );
-                            })
-                            .id(tab_widget_id!(tab_number, resource_demo, resource_demo_tab)),
-                        button(res::str::snapshot())
-                            .action(move || {
-                                day::task(async move {
-                                    // A PNG's width is the big-endian u32 at byte 16 (IHDR).
-                                    let text = match browser.js.snapshot(300).await {
-                                        Ok(png) if png.len() > 24 => {
-                                            let width = u32::from_be_bytes([
-                                                png[16], png[17], png[18], png[19],
-                                            ]);
-                                            res::str::snapshot_taken(i64::from(width)).format()
+                        row((
+                            button(res::str::home_next())
+                                .icon(Symbol::Forward)
+                                .icon_only()
+                                .compact()
+                                .enabled(move || browser.source.get() == Source::Home)
+                                .action(move || {
+                                    // Use an application navigation, like entering a URL. A script's
+                                    // synthetic link click has no user activation and Chromium can
+                                    // deliberately exclude its starting page from Back/Forward.
+                                    day::task(async move {
+                                        if let Ok(json) = browser
+                                            .js
+                                            .eval("document.getElementById('next-link').href")
+                                            .await
+                                            && let Ok(url) = serde_json::from_str::<String>(&json)
+                                        {
+                                            browser.location.set(url);
+                                            browser.go.notify();
                                         }
-                                        _ => res::str::snapshot_failed().format(),
-                                    };
-                                    snapshot.set(text);
-                                });
-                            })
-                            .id(tab_widget_id!(
-                                tab_number,
-                                webview_snapshot,
-                                webview_snapshot_tab
-                            )),
-                        button(res::str::fixture_demo())
-                            .action(move || {
-                                browser.location.set(String::new());
-                                browser.source.set(
-                                    if browser.source.get_untracked() == Source::Fixture {
-                                        Source::Home
-                                    } else {
-                                        Source::Fixture
-                                    },
-                                );
-                            })
-                            .id(tab_widget_id!(tab_number, fixture_demo, fixture_demo_tab)),
+                                    });
+                                })
+                                .id(tab_widget_id!(
+                                    tab_number,
+                                    webview_next_page,
+                                    webview_next_page_tab
+                                )),
+                            button(res::str::resource_demo())
+                                .action(move || {
+                                    browser.location.set(String::new());
+                                    browser.source.set(
+                                        if browser.source.get_untracked() == Source::Resources {
+                                            Source::Home
+                                        } else {
+                                            Source::Resources
+                                        },
+                                    );
+                                })
+                                .id(tab_widget_id!(tab_number, resource_demo, resource_demo_tab)),
+                            button(res::str::snapshot())
+                                .action(move || {
+                                    day::task(async move {
+                                        // A PNG's width is the big-endian u32 at byte 16 (IHDR).
+                                        let text = match browser.js.snapshot(300).await {
+                                            Ok(png) if png.len() > 24 => {
+                                                let width = u32::from_be_bytes([
+                                                    png[16], png[17], png[18], png[19],
+                                                ]);
+                                                res::str::snapshot_taken(i64::from(width)).format()
+                                            }
+                                            _ => res::str::snapshot_failed().format(),
+                                        };
+                                        snapshot.set(text);
+                                    });
+                                })
+                                .id(tab_widget_id!(
+                                    tab_number,
+                                    webview_snapshot,
+                                    webview_snapshot_tab
+                                )),
+                            button(res::str::fixture_demo())
+                                .action(move || {
+                                    browser.location.set(String::new());
+                                    browser.source.set(
+                                        if browser.source.get_untracked() == Source::Fixture {
+                                            Source::Home
+                                        } else {
+                                            Source::Fixture
+                                        },
+                                    );
+                                })
+                                .id(tab_widget_id!(tab_number, fixture_demo, fixture_demo_tab)),
+                        ))
+                        .spacing(8.0),
                     ))
-                    .spacing(8.0),
-                ))
-                .spacing(6.0)
-                .align(HAlign::Leading)
-                .padding(10.0)
+                    .spacing(6.0)
+                    .align(HAlign::Leading)
+                    .padding(10.0),
+                )
+                .max_height(320.0)
             },
         ),
     ))
