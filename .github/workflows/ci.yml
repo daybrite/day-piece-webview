@@ -223,6 +223,9 @@ jobs:
               pkg-config --print-errors --exists Qt6Svg
               ;;
           esac
+          # mozjs_sys downloads its pre-built SpiderMonkey with a curl that never retries, and a
+          # dropped download falls back to a source build this job cannot run.
+          printf 'retry = 5\nretry-all-errors\n' >> ~/.curlrc
           echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
           echo LIBCLANG_PATH=/usr/lib/llvm-19/lib >> "$GITHUB_ENV"
           echo LIBGL_ALWAYS_SOFTWARE=1 >> "$GITHUB_ENV"
