@@ -118,6 +118,10 @@ mod mac {
                 menu.indexOfItemWithTag(6) >= 0,
                 "WebKit Copy Image must survive augmentation"
             );
+            assert!(
+                menu.indexOfItemWithTag(1) < 0,
+                "an app link command replaces WebKit's Open Link in New Window"
+            );
             menu.performActionForItemAtIndex(menu.indexOfItem(&item));
             menu.cancelTracking();
         } else {
