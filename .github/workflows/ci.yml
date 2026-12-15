@@ -82,9 +82,9 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo clippy --features ${{ matrix.features }} -- -D warnings
       - run: cargo test
-      - name: Test AppKit renderer registration
+      - name: Test AppKit renderer registration and local HTML loading
         if: matrix.features == 'appkit'
-        run: cargo test --features appkit --lib
+        run: cargo test --features appkit --lib --test html-native
       - name: Test Windows evaluation payload conversion
         if: runner.os == 'Windows'
         run: |

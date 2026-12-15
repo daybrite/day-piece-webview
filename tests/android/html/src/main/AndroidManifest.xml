@@ -1,0 +1,7 @@
+<!-- Copyright © The Daybrite Project
+     SPDX-License-Identifier: MPL-2.0 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name="dev.daybrite.day.bridge.DayBridge" android:exported="true"/>
+    </application>
+</manifest>

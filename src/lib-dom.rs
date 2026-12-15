@@ -50,8 +50,8 @@ day_core::tls_group! {
     clippy::trivially_copy_pass_by_ref,
     reason = "called from the renderer callbacks, which hold the handle by reference"
 )]
-fn load(backend: &mut Dom, h: &DomHandle, url: &str) {
-    backend.set_attr(h, "src", url);
+fn load(h: &DomHandle, url: &str) {
+    super::browser::navigate(h.0 as i32, url);
     LAST_SRC.with(|m| m.borrow_mut().insert(*h, url.to_string()));
 }
 
@@ -102,9 +102,9 @@ fn make(backend: &mut Dom, p: &WebProps, _id: NodeId) -> DomHandle {
             },
         );
         super::browser::attach(h.0 as i32, &base);
-        load(backend, &h, &format!("{base}{}", p.inline_start));
+        load(&h, &format!("{base}{}", p.inline_start));
     } else if !p.url.is_empty() {
-        load(backend, &h, &p.url);
+        load(&h, &p.url);
     }
     // No `sandbox` attribute unless page scripts are off: present-but-empty is deny-everything,
     // which breaks scripts, forms and same-origin reads on nearly every site. Absent is the
@@ -136,16 +136,17 @@ fn make(backend: &mut Dom, p: &WebProps, _id: NodeId) -> DomHandle {
     clippy::match_same_arms,
     reason = "the arms carry separate comments on why each patch does nothing here"
 )]
-fn update(backend: &mut Dom, h: &DomHandle, patch: &WebPatch) {
+fn update(_backend: &mut Dom, h: &DomHandle, patch: &WebPatch) {
     match patch {
-        WebPatch::Load(url) => load(backend, h, url),
+        WebPatch::LoadHtml(_) => {}
+        WebPatch::Load(url) => load(h, url),
         WebPatch::ForceReload => {} // No iframe API can guarantee a server reload.
         // No retained frames: a fresh one reports as its first load proceeds.
         WebPatch::ReportState => {}
         WebPatch::Reload => {
             // Re-assign whatever we last set. Nothing to do before the first load.
             if let Some(url) = LAST_SRC.with(|m| m.borrow().get(h).cloned()) {
-                backend.set_attr(h, "src", &url);
+                super::browser::navigate(h.0 as i32, &url);
             }
         }
         // Unreachable across origins (see the header). Faking them through the top-level history
@@ -167,7 +168,7 @@ fn update(backend: &mut Dom, h: &DomHandle, patch: &WebPatch) {
         WebPatch::JavaScript(enabled) => {
             super::browser::scripts(h.0 as i32, *enabled);
             if let Some(url) = LAST_SRC.with(|m| m.borrow().get(h).cloned()) {
-                backend.set_attr(h, "src", &url);
+                super::browser::navigate(h.0 as i32, &url);
             }
         }
     }

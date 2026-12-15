@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { webview } from '@kit.ArkWeb';
+import { util } from '@kit.ArkTS';
 
 export function evalError(message: string): string {
   return '0\u001FArkWeb\u001F' + message;
@@ -80,6 +81,9 @@ export function messageReport(envelope: string): string {
 }
 
 class DataRequest {
+  text: string = '';
+  backwards: boolean = false;
+  value: boolean = false;
   operation: string = '';
   url: string = '';
   cookie: string = '';
@@ -105,6 +109,9 @@ export class Controller {
   setLoading(value: boolean): void {
     this.loading = value;
     if (value) {
+      this.searchResult(0, true);
+      this.query = '';
+      this.paused = false;
       this.progress = 0;
     }
     this.report();
@@ -134,6 +141,24 @@ export class Controller {
     }
   }
   setPrivate(value: boolean): void { this.privateMode = value; }
+  private local: string = '';
+  private search: number = 0;
+  private query: string = '';
+  private paused: boolean = false;
+  printPage: (() => Promise<void>) | undefined = undefined;
+
+  searchResult(count: number, done: boolean): void {
+    if (done && this.search !== 0) {
+      if (count === 0) this.query = '';
+      this.finish(this.search, '1\u001F' + (count > 0 ? 'true' : 'false'));
+      this.search = 0;
+    }
+  }
+
+  localBase(): string {
+    return this.local.split('\u001F', 1)[0];
+  }
+
   private ready: boolean = false;
   private disposed: boolean = false;
   private failure: string = '';
@@ -170,7 +195,12 @@ export class Controller {
       return;
     }
     try {
-      if (name === 'load') {
+      if (name === 'html' || ((name === 'reload' || name === 'forceReload') && this.local !== '')) {
+        if (name === 'html') this.local = arg;
+        const base = this.localBase();
+        this.native.loadData(this.local.substring(base.length + 1), 'text/html', 'UTF-8', base, base);
+      } else if (name === 'load') {
+        this.local = '';
         this.native.loadUrl(arg);
       } else if (name === 'back' && this.native.accessBackward()) {
         this.native.backward();
@@ -211,7 +241,41 @@ export class Controller {
     try {
       if (script.startsWith('day-web-data:')) {
         const data: DataRequest = JSON.parse(script.substring(13)) as DataRequest;
-        if(data.operation === 'navigation') {
+        if (data.operation === 'suspend-media') {
+          if (this.paused !== data.value) {
+            if (data.value) this.native.pauseAllMedia();
+            else this.native.resumeAllMedia();
+            this.paused = data.value;
+          }
+          this.finish(request, '1\u001Ftrue');
+        } else if (data.operation === 'find') {
+          this.searchResult(0, true);
+          this.search = request;
+          if (data.text === '') {
+            this.native.clearMatches();
+            this.searchResult(0, true);
+          } else if (this.query === data.text) {
+            this.native.searchNext(!data.backwards);
+            this.searchResult(1, true);
+          } else {
+            this.query = data.text;
+            this.native.searchAllAsync(data.text);
+          }
+        } else if (data.operation === 'pdf') {
+          const config: webview.PdfConfiguration = {width: 8.27, height: 11.69, marginTop: 0.25,
+            marginBottom: 0.25, marginRight: 0.25, marginLeft: 0.25};
+          this.native.createPdf(config).then((pdf: webview.PdfData) => {
+            const bytes = new util.Base64Helper().encodeToStringSync(pdf.pdfArrayBuffer());
+            this.finish(request, '1\u001F' + JSON.stringify(bytes));
+          }).catch((err: Error) => this.finish(request, evalError(err.message)));
+        } else if (data.operation === 'print') {
+          if (this.printPage) {
+            this.printPage().then(() => this.finish(request, '1\u001Ftrue'))
+              .catch((err: Error) => this.finish(request, evalError(err.message)));
+          } else {
+            this.finish(request, '0\u001FUnsupported\u001FPrinting unavailable');
+          }
+        } else if(data.operation === 'navigation') {
           this.finish(request, '1\u001F' + JSON.stringify({url:this.native.getUrl(),title:this.native.getTitle(),can_go_back:this.native.accessBackward(),can_go_forward:this.native.accessForward(),loading:this.loading}));
         } else if(data.operation === 'snapshot') {
           // ArkWeb's page snapshot is not wired up yet; say so in the shape the front-end maps.

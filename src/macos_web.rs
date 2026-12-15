@@ -164,7 +164,7 @@ define_class!(
         fn process_gone(&self, web: &WKWebView) {
             let listening = self.ivars().browse.get().renderer_gone;
             if !duties::process_gone(self.asking(web), listening) {
-                let _: *mut AnyObject = unsafe { msg_send![web, reload] };
+                super::content_apple::reload(web, false);
             }
         }
         #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
@@ -348,7 +348,11 @@ impl WebNav {
         // An address no engine loads (mailto:, tel:, an app's scheme) is another program's:
         // cancel and report it from any page. A bundled site reports every address outside
         // it below.
-        if self.ivars().inline_base.borrow().is_none() && !super::browsing::engine_scheme(&url) {
+        let html_link = super::content_apple::html_link(web_view, &url, subframe);
+        if html_link.is_none()
+            && self.ivars().inline_base.borrow().is_none()
+            && !super::browsing::engine_scheme(&url)
+        {
             (self.ivars().emit)(
                 self.ivars().node.get(),
                 Event::Custom {
@@ -359,7 +363,7 @@ impl WebNav {
             );
             return WKNavigationActionPolicy::Cancel;
         }
-        let external = match &*self.ivars().inline_base.borrow() {
+        let external = html_link.unwrap_or_else(|| match &*self.ivars().inline_base.borrow() {
             Some(base) => !subframe && !url.starts_with(base.as_str()) && url != "about:blank",
             None => {
                 self.ivars().external_links.get()
@@ -371,7 +375,7 @@ impl WebNav {
                         subframe,
                     )
             }
-        };
+        });
         if external {
             (self.ivars().emit)(
                 self.ivars().node.get(),
@@ -490,6 +494,7 @@ fn page_url(dir: &std::path::Path, page: &str) -> objc2::rc::Retained<NSURL> {
 enum First {
     File(Retained<NSURL>, Retained<NSURL>),
     Url(String),
+    Html(HtmlDocument),
     None,
 }
 
@@ -594,7 +599,9 @@ pub(crate) fn make(
     // that observes goes away.
     super::storage_apple::observe_state(&web, &nav);
     let mut first = First::None;
-    if !p.inline_root.is_empty() {
+    if let Some(document) = &p.html {
+        first = First::Html(document.clone());
+    } else if !p.inline_root.is_empty() {
         // Inline mode (docs/webview.md): the bundled site is loose files (the assets tree in
         // the bundle, or the project's `resource/assets/` under `day launch`), so a file URL
         // with read access is the whole load path; WebKit resolves the page's relative
@@ -651,6 +658,7 @@ pub(crate) fn make(
             First::File(index, read) => {
                 let _ = unsafe { loader.loadFileURL_allowingReadAccessToURL(&index, &read) };
             }
+            First::Html(document) => super::content_apple::load_html(&loader, &document),
             First::Url(url) => load_url(&loader, &url),
             First::None => {}
         },
@@ -738,6 +746,12 @@ pub(crate) fn update(h: &Retained<NSView>, patch: &WebPatch) {
         }
         WebPatch::PromptAnswer { id, answer } => duties::answer_prompt(*id, answer),
         // While the first page waits for its rule lists, a navigation takes its place.
+        WebPatch::LoadHtml(document) => {
+            let (loader, document) = (objc2::Message::retain(web), document.clone());
+            super::content_apple::navigate((&raw const **h) as usize, move || {
+                super::content_apple::load_html(&loader, &document);
+            });
+        }
         WebPatch::Load(url) => {
             let (loader, url) = (objc2::Message::retain(web), url.clone());
             super::content_apple::navigate((&raw const **h) as usize, move || {
@@ -751,14 +765,8 @@ pub(crate) fn update(h: &Retained<NSView>, patch: &WebPatch) {
             let _ = unsafe { web.goForward() };
         }
         WebPatch::Stop => unsafe { web.stopLoading() },
-        // Nothing has loaded while the first page waits for its rules; it loads when they do.
-        WebPatch::Reload | WebPatch::ForceReload
-            if super::content_apple::holding((&raw const **h) as usize) => {}
-        WebPatch::ForceReload => {
-            let _ = unsafe { web.reloadFromOrigin() };
-        }
-        WebPatch::Reload => {
-            let _ = unsafe { web.reload() };
+        WebPatch::Reload | WebPatch::ForceReload => {
+            super::content_apple::reload(web, matches!(patch, WebPatch::ForceReload));
         }
         WebPatch::ReportState => {
             let key = (&raw const **h) as usize;
@@ -791,7 +799,7 @@ pub(crate) fn update(h: &Retained<NSView>, patch: &WebPatch) {
                     .is_some_and(|nav| nav.ivars().javascript.replace(*enabled) != *enabled)
             });
             if changed {
-                let _ = unsafe { web.reload() };
+                super::content_apple::reload(web, false);
             }
         }
     }

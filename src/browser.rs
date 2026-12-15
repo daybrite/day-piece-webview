@@ -8,6 +8,7 @@ day_bridge::bridge! {
     extern "day" {
         fn attach_browser(id: i32, base: &str);
         fn observe_browser_load(id: i32);
+        fn navigate_browser(id: i32, url: &str);
         fn attach_tabs(id: i32, foreground: &str, background: &str);
         fn attach_menu(id:i32, model:&str, foreground:&str, background:&str);
         fn resource_namespace() -> Result<f64, day_bridge::Error>;
@@ -39,9 +40,18 @@ day_bridge::bridge! {
             const bytes=body.slice();
             port.postMessage({status,headers:JSON.parse(headers),body:bytes},[bytes.buffer]);port.close();
         }
+        // A reactive document may change while a new service worker is activating.
+        // Hold only the latest address until the worker can serve it.
+        const pendingResources = new WeakMap();
+        function navigate_browser(id, url) {
+            const frame = dayHost.dom.element(id);
+            if (pendingResources.has(frame)) pendingResources.set(frame, url);
+            else frame.src = url;
+        }
         async function attach_resources(id,base,start) {
             const frame=dayHost.dom.element(id);
-            let alive=true;dayHost.dom.onRelease(id,()=>{alive=false});
+            pendingResources.set(frame,start);
+            dayHost.dom.onRelease(id,()=>pendingResources.delete(frame));
             try {
                 const root=new URL('assets/data/day-piece-webview/',document.baseURI);
                 const reg=await navigator.serviceWorker.register(new URL('resource-worker.js',root),{scope:root.pathname});
@@ -56,8 +66,10 @@ day_bridge::bridge! {
                     worker.addEventListener('statechange',changed);
                     changed();
                 });
-                if(alive)frame.src=new URL(start,document.baseURI).href;
-            }catch(error){if(alive)dayHost.dom.emit(id,-2,String(error));}
+                if(pendingResources.has(frame))frame.src=new URL(pendingResources.get(frame),document.baseURI).href;
+            }catch(error){
+                if(pendingResources.has(frame))dayHost.dom.emit(id,-2,String(error));
+            }finally{pendingResources.delete(frame);}
         }
         function eval_browser(id, req, script) {
             let reply;
@@ -271,6 +283,8 @@ day_bridge::bridge! {
     #[day_bridge::impl(rust, platforms = [other])]
     fn observe_browser_load(id: i32) { let _ = id; }
     #[day_bridge::impl(rust, platforms = [other])]
+    fn navigate_browser(id: i32, url: &str) { let _ = (id,url); }
+    #[day_bridge::impl(rust, platforms = [other])]
     fn attach_menu(id:i32,model:&str,foreground:&str,background:&str) {let _=(id,model,foreground,background);}
     #[day_bridge::impl(rust, platforms = [other])]
     fn attach_tabs(id:i32,foreground:&str,background:&str) {let _=(id,foreground,background);}
@@ -284,6 +298,9 @@ day_bridge::bridge! {
     fn scripts_browser(id: i32, enabled: bool) { let _ = (id, enabled); }
 }
 
+pub(crate) fn navigate(id: i32, url: &str) {
+    navigate_browser(id, url);
+}
 pub(crate) fn observe_load(id: i32) {
     observe_browser_load(id);
 }

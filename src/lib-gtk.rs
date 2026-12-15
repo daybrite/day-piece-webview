@@ -18,6 +18,7 @@ use webkit6::prelude::*;
 // presentation property cannot carry the node ID used to route evaluation replies.
 day_core::tls_group! {
     static NETWORKS: RefCell<HashMap<String, webkit6::NetworkSession>> = RefCell::new(HashMap::new());
+    static DOCUMENTS: RefCell<HashMap<usize, HtmlDocument>> = RefCell::new(HashMap::new());
     static NODE_IDS: RefCell<HashMap<usize, NodeId>> = RefCell::new(HashMap::new());
 }
 
@@ -362,7 +363,43 @@ fn make(_backend: &mut Gtk, p: &WebProps, id: NodeId) -> gtk4::Widget {
         });
     }
     let mut first: Option<String> = None;
-    if !p.inline_root.is_empty() {
+    if p.html.is_some() {
+        wv.connect_decide_policy(move |wv, decision, kind| {
+            let Some(action) = decision
+                .downcast_ref::<webkit6::NavigationPolicyDecision>()
+                .and_then(webkit6::NavigationPolicyDecision::navigation_action)
+            else {
+                return false;
+            };
+            let Some(url) = action.request().and_then(|r| r.uri()) else {
+                return false;
+            };
+            // WebKitGTK exposes the action type but no top-frame bit. Avoid
+            // treating subframe loads and redirects as user link activations.
+            if kind != webkit6::PolicyDecisionType::NewWindowAction
+                && action.navigation_type() != webkit6::NavigationType::LinkClicked
+                && super::browsing::engine_scheme(&url)
+            {
+                return false;
+            }
+            let Some(doc) = local_document(wv) else {
+                return false;
+            };
+            if url.split('#').next() == doc.base_url.split('#').next() {
+                return false;
+            }
+            decision.ignore();
+            day_toolkit_gtk::emit(
+                id,
+                Event::Custom {
+                    tag: "webview:link",
+                    num: super::LINK_REPORT,
+                    text: url.to_string(),
+                },
+            );
+            true
+        });
+    } else if !p.inline_root.is_empty() {
         // Inline mode (docs/webview.md): extract-to-cache (above), then a file URL; WebKit
         // resolves the site's relative references natively. The policy handler polices by the
         // canonical file-URL prefix; navigations leaving the site are ignored here and
@@ -453,13 +490,35 @@ fn make(_backend: &mut Gtk, p: &WebProps, id: NodeId) -> gtk4::Widget {
     }
     // Scripts, styles, message handlers and rule lists (`WebView::content_rules` and friends).
     // The first page waits for the rule lists, so it never loads unfiltered.
+    let local = p.html.clone();
     let loader = wv.clone();
     page_content::attach(&wv, &p.content, id, move || {
-        if let Some(url) = first {
+        if let Some(page) = local {
+            load_html(&loader, &page);
+        } else if let Some(url) = first {
             loader.load_uri(&url);
         }
     });
     wv.upcast()
+}
+
+fn load_html(web: &webkit6::WebView, doc: &HtmlDocument) {
+    DOCUMENTS.with(|m| m.borrow_mut().insert(web.as_ptr() as usize, doc.clone()));
+    web.load_html(&doc.html, Some(&doc.base_url));
+}
+
+fn local_document(web: &webkit6::WebView) -> Option<HtmlDocument> {
+    DOCUMENTS.with(|m| m.borrow().get(&(web.as_ptr() as usize)).cloned())
+}
+
+fn reload(web: &webkit6::WebView, force: bool) {
+    if let Some(doc) = local_document(web) {
+        web.load_html(&doc.html, Some(&doc.base_url));
+    } else if force {
+        web.reload_bypass_cache();
+    } else {
+        web.reload();
+    }
 }
 
 /// File inputs (docs/webview.md, "File inputs"). WebKitGTK asks through `run-file-chooser` and
@@ -799,7 +858,12 @@ fn update(_backend: &mut Gtk, h: &gtk4::Widget, patch: &WebPatch) {
         WebPatch::PromptAnswer { id, answer } => file_inputs::answer(*id, answer),
         WebPatch::MediaDecision { .. } => {}
         // While the first page waits for its rule lists, a navigation takes its place.
+        WebPatch::LoadHtml(document) => {
+            let (loader, doc) = (wv.clone(), document.clone());
+            page_content::navigate(wv, move || load_html(&loader, &doc));
+        }
         WebPatch::Load(url) => {
+            DOCUMENTS.with(|m| m.borrow_mut().remove(&(wv.as_ptr() as usize)));
             let (loader, url) = (wv.clone(), url.clone());
             page_content::navigate(wv, move || loader.load_uri(&url));
         }
@@ -816,8 +880,8 @@ fn update(_backend: &mut Gtk, h: &gtk4::Widget, patch: &WebPatch) {
             }
         }
         WebPatch::Stop => wv.stop_loading(),
-        WebPatch::Reload => wv.reload(),
-        WebPatch::ForceReload => wv.reload_bypass_cache(),
+        WebPatch::Reload => reload(wv, false),
+        WebPatch::ForceReload => reload(wv, true),
         // No retained views: a fresh view reports as its first load proceeds.
         WebPatch::ReportState => {}
         WebPatch::Zoom(zoom) => webkit6::prelude::WebViewExt::set_zoom_level(wv, *zoom),
@@ -829,7 +893,7 @@ fn update(_backend: &mut Gtk, h: &gtk4::Widget, patch: &WebPatch) {
                 && settings.enables_javascript_markup() != *enabled
             {
                 settings.set_enable_javascript_markup(*enabled);
-                wv.reload();
+                reload(wv, false);
             }
         }
         // WebKitGTK replies asynchronously; forward the wrapped string on the request channel.
@@ -846,6 +910,33 @@ fn update(_backend: &mut Gtk, h: &gtk4::Widget, patch: &WebPatch) {
                 let wv = wv.clone();
                 gtk4::glib::MainContext::default().spawn_local(async move {
                     let result: Result<String, String> = async {
+                        if request["operation"]=="print" {
+                            let window=wv.root().and_then(|root|root.downcast::<gtk4::Window>().ok());
+                            webkit6::PrintOperation::new(&wv).run_dialog(window.as_ref());
+                            return Ok("true".into());
+                        }
+                        if request["operation"]=="find" {
+                            let find=wv.find_controller().ok_or("no find controller")?;
+                            let text=request["text"].as_str().unwrap_or_default();
+                            if text.is_empty(){find.search_finish();return Ok("false".into())}
+                            let backwards=request["backwards"].as_bool().unwrap_or(false);
+                            let (tx,rx)=day_async::oneshot();
+                            let success=Rc::new(RefCell::new(Some(tx)));
+                            let failure=success.clone();
+                            let found=find.connect_found_text(move |_,count|{if let Some(done)=success.borrow_mut().take(){done.send(count>0);}});
+                            let failed=find.connect_failed_to_find_text(move |_|{if let Some(done)=failure.borrow_mut().take(){done.send(false);}});
+                            if find.search_text().as_deref()==Some(text){
+                                if backwards {find.search_previous()} else {find.search_next()}
+                            } else {
+                                let mut options=webkit6::FindOptions::CASE_INSENSITIVE|webkit6::FindOptions::WRAP_AROUND;
+                                if backwards {options |= webkit6::FindOptions::BACKWARDS;}
+                                find.search(text,options.bits(),u32::MAX);
+                            }
+                            let result=rx.await;
+                            find.disconnect(found);
+                            find.disconnect(failed);
+                            return Ok(result.map_err(|_|"find cancelled")?.to_string());
+                        }
                         if request["operation"].as_str() == Some("snapshot") {
                             let width = request["width"].as_u64().unwrap_or(0) as i32;
                             let (tx, rx) = day_async::oneshot();
@@ -1016,6 +1107,7 @@ fn snapshot_png(texture: &gtk4::gdk::Texture, width: i32) -> Vec<u8> {
 
 fn release(_backend: &mut Gtk, h: &gtk4::Widget) {
     NODE_IDS.with(|ids| ids.borrow_mut().remove(&(h.as_ptr() as usize)));
+    DOCUMENTS.with(|m| m.borrow_mut().remove(&(h.as_ptr() as usize)));
     file_inputs::release(h.as_ptr() as usize);
     page_content::release(h.as_ptr() as usize);
 }

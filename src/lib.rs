@@ -29,6 +29,15 @@ use day_reactive::{AnyBinding, Binding, Signal, Trigger, bind_seeded, watch};
 use day_spec::Event;
 
 mod browsing;
+mod controls;
+mod html;
+mod navigation;
+pub use controls::{
+    PageDiagnostics, ResourceTiming, find_support, media_suspension_support, pdf_support,
+    print_support,
+};
+pub use html::{HtmlDocument, HtmlError, html_support, web_view_html, web_view_html_shared};
+pub use navigation::{NavigationEvent, NavigationKind};
 mod content;
 #[cfg(any(
     all(target_os = "macos", any(feature = "appkit", feature = "gtk")),
@@ -293,6 +302,8 @@ pub struct WebProps {
     pub tabs: Option<TabLinkLabels>,
     pub context_menu: Vec<WebMenuItem>,
     pub url: String,
+    /// Local document loaded instead of requesting `url` ([`web_view_html`]).
+    pub html: Option<HtmlDocument>,
     /// The [`WebSession`] this view belongs to, or `0` for none. A non-zero id asks the backend to
     /// hand back the session's existing native view instead of creating one, so the loaded page
     /// survives being navigated away from (docs/webview.md).
@@ -691,6 +702,8 @@ pub fn javascript_support() -> day_spec::Support {
 pub enum WebPatch {
     /// Load a URL (from `.go()`).
     Load(String),
+    /// Replace a locally supplied document, retaining the native view.
+    LoadHtml(HtmlDocument),
     /// History back / forward.
     Back,
     Forward,
@@ -700,7 +713,7 @@ pub enum WebPatch {
     Reload,
     /// Reload while bypassing the engine resource cache (never clears cookies or site data).
     ForceReload,
-    /// Evaluate `script` (already wrapped by [`wrap_script`]) and report the result back as an
+    /// Evaluate `script` (already wrapped by `wrap_script`) and report the result back as an
     /// `Event::Custom` whose `num` is `req`. See docs/webview-eval.md.
     Eval {
         req: u64,
@@ -1252,7 +1265,7 @@ impl Default for JsHandle {
 impl JsHandle {
     /// Engine currently attached to this handle.
     pub fn renderer(&self) -> WebRenderer {
-        self.renderer.get_untracked()
+        day_reactive::untrack(|| self.renderer.try_get()).unwrap_or_default()
     }
     #[track_caller]
     pub fn new() -> Self {
@@ -1508,7 +1521,11 @@ type RulesErrorHandler = Rc<dyn Fn(&ContentRulesError)>;
 type MediaHandler = Rc<dyn Fn(&MediaRequest) -> bool>;
 
 #[must_use]
+#[derive(Clone)]
 pub struct WebView {
+    observer: navigation::Observer,
+    message_policy: navigation::MessagePolicy,
+    suspended: Option<Reactive<bool>>,
     renderer: WebRenderer,
     profile: WebProfile,
     resources: Option<ResourceProvider>,
@@ -1516,6 +1533,7 @@ pub struct WebView {
     page_state: Option<AnyBinding<PageState>>,
     scroll_state: Option<AnyBinding<ScrollState>>,
     url: AnyBinding<String>,
+    html: Option<html::HtmlSource>,
     go: Option<Trigger>,
     back: Option<Trigger>,
     forward: Option<Trigger>,
@@ -1561,9 +1579,13 @@ pub fn web_view(url: impl Binding<String>) -> WebView {
     // target a webview some constructor built, so registration here is always in time.
     register_script_eval();
     WebView {
+        observer: navigation::Observer::default(),
+        message_policy: navigation::MessagePolicy::default(),
+        suspended: None,
         renderer: WebRenderer::default(),
         profile: WebProfile::default(),
         url: AnyBinding::new(url),
+        html: None,
         go: None,
         back: None,
         forward: None,
@@ -1628,6 +1650,61 @@ pub fn web_view_resources(provider: ResourceProvider, page: &str) -> WebView {
 
 #[day_pieces::builder(WebViewBuilder)]
 impl WebView {
+    /// Watch the HTML signal or closure and load each distinct document in this view.
+    pub fn reactive_html(mut self, enabled: bool) -> Self {
+        if let Some(source) = &mut self.html {
+            source.automatic = enabled;
+        }
+        self
+    }
+
+    /// Restrict generated HTML's embedded frames with a frame-src content security policy.
+    /// An empty list blocks all frames. Existing policies can only narrow this one.
+    ///
+    /// # Errors
+    /// Returns an error for non-origin entries or when this view does not supply HTML.
+    pub fn allowed_frame_origins<I, S>(mut self, values: I) -> Result<Self, HtmlError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let source = self.html.as_mut().ok_or(HtmlError::Unsupported)?;
+        source.frame_origins = Some(html::origins(values)?.join(" "));
+        Ok(self)
+    }
+
+    /// Deliver script messages only from the chosen frames. Main requires engine verification.
+    pub fn script_message_frames(mut self, frames: Frames) -> Self {
+        self.message_policy.frames = frames;
+        self
+    }
+
+    /// Require a verified HTTP(S) sender origin. An empty list rejects every message.
+    ///
+    /// # Errors
+    /// Rejects invalid origins, wildcards, and origins with paths or credentials.
+    pub fn script_message_origins<I, S>(mut self, values: I) -> Result<Self, HtmlError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.message_policy.origins = Some(html::origins(values)?);
+        Ok(self)
+    }
+
+    /// Observe per-document navigation events. Local loads use a per-view generation
+    /// query parameter so a late completion cannot be attributed to the next article.
+    pub fn on_navigation(mut self, handler: impl Fn(&NavigationEvent) + 'static) -> Self {
+        self.observer = navigation::Observer::new(Some(Rc::new(handler)));
+        self
+    }
+
+    /// Suspend media while the signal is true. See [`media_suspension_support`].
+    pub fn media_suspended<M>(mut self, value: impl IntoReactive<bool, M>) -> Self {
+        self.suspended = Some(value.into_reactive());
+        self
+    }
+
     /// Select an engine for this context, failing instead of falling back silently.
     /// Rebuild the piece at its current URL to switch an existing page's renderer.
     ///
@@ -1698,7 +1775,7 @@ impl WebView {
         self.on_load = Some(Rc::new(callback));
         self
     }
-    /// Load the current value of the bound `url` whenever `trigger` fires.
+    /// Load the current bound URL or [`web_view_html`] document whenever `trigger` fires.
     pub fn go(mut self, trigger: Trigger) -> Self {
         self.go = Some(trigger);
         self
@@ -2092,12 +2169,39 @@ impl<T: Clone + PartialEq + 'static> LatestSink<T> {
     }
 }
 
+impl WebView {
+    /// Replace the native reader when its HTML changes, dropping all history and scripts
+    /// belonging to the old article. Use after configuring the view. This deliberately
+    /// disables session retention and reads the HTML reactively.
+    pub fn reader_documents(mut self) -> impl Piece {
+        self.session = None;
+        self.swipe_navigation = false;
+        let source = self.html.as_ref().map(|s| s.html.clone());
+        day_pieces::keyed(
+            move || Some(source.as_ref().map(day_pieces::Reactive::get)),
+            move |document| {
+                let mut view = self.clone();
+                if let (Some(source), Some(html)) = (&mut view.html, document) {
+                    source.html = Reactive::Const(html.clone());
+                    source.automatic = false;
+                    view.go = None;
+                }
+                view
+            },
+        )
+    }
+}
+
 impl Piece for WebView {
     fn build(self, cx: &mut BuildCx) -> RNode {
         let WebView {
+            observer,
+            message_policy,
+            suspended,
             renderer,
             profile,
             url,
+            html,
             go,
             back,
             forward,
@@ -2115,7 +2219,7 @@ impl Piece for WebView {
             context_menu,
             on_load,
             mut resources,
-            resource_site,
+            mut resource_site,
             page_state,
             scroll_state,
             zoom,
@@ -2126,15 +2230,49 @@ impl Piece for WebView {
             user_scripts,
             user_styles,
             messages,
-            on_blocked,
+            mut on_blocked,
             on_rules_error,
             on_media,
             on_app_link,
-            browse,
+            mut browse,
             swipe_navigation,
             runs_unseen,
             user_agent,
         } = self;
+        let blocked_private = (profile.private
+            && renderer.private_browsing_support() == day_spec::Support::Unsupported)
+            || (renderer != WebRenderer::WebView
+                && renderer.profile_support() == day_spec::Support::Unsupported
+                && profile != WebProfile::default());
+        let html = html.filter(|_| !blocked_private).map(|source| {
+            html::Loader::new(
+                source,
+                observer.clone(),
+                renderer.html_support() == day_spec::Support::Emulated,
+            )
+        });
+        if let Some((provider, _)) = html.as_ref().and_then(|h| h.fallback.as_ref()) {
+            resources = Some(provider.clone());
+            resource_site = true;
+        }
+        if observer.enabled() {
+            let errors = browse.load_error.take();
+            let diagnostic = observer.clone();
+            browse.load_error = Some(Rc::new(move |failure| {
+                diagnostic.failed(failure);
+                if let Some(callback) = &errors {
+                    callback(failure);
+                }
+            }));
+            let blocked = on_blocked.take();
+            let diagnostic = observer.clone();
+            on_blocked = Some(Rc::new(move |loads| {
+                diagnostic.emit(NavigationKind::Blocked(loads.to_vec()));
+                if let Some(callback) = &blocked {
+                    callback(loads);
+                }
+            }));
+        }
         let settings = WebSettings {
             zoom: zoom
                 .as_ref()
@@ -2178,7 +2316,9 @@ impl Piece for WebView {
             })
         };
         let mut initial_url = url.get_untracked();
-        if let (Some(_session), Some(provider)) = (session, &resources) {
+        if html.is_none()
+            && let (Some(_session), Some(provider)) = (session, &resources)
+        {
             // A retained engine still needs its original namespace while detached. Like the
             // retained page itself, the first provider wins until process shutdown.
             day_core::tls_group! {
@@ -2194,11 +2334,24 @@ impl Piece for WebView {
             initial_url = retained.1;
             url.set(initial_url.clone());
         }
-        let blocked_private = (profile.private
-            && renderer.private_browsing_support() == day_spec::Support::Unsupported)
-            || (renderer != WebRenderer::WebView
-                && renderer.profile_support() == day_spec::Support::Unsupported
-                && profile != WebProfile::default());
+        let mut seed = None;
+        let mut document = None;
+        if let Some(loader) = &html {
+            let data = loader.source.html.get_untracked();
+            if loader.source.automatic {
+                seed = Some(data.clone());
+            }
+            match loader.load(data) {
+                WebPatch::LoadHtml(page) => {
+                    document = Some(page);
+                    initial_url = "about:blank".into();
+                }
+                WebPatch::Load(address) => initial_url = address,
+                _ => unreachable!(),
+            }
+        } else if !blocked_private {
+            observer.start(&initial_url, false);
+        }
         let initial = WebProps {
             renderer,
             profile,
@@ -2207,12 +2360,14 @@ impl Piece for WebView {
             } else {
                 resources.clone()
             },
+            html: document,
             resource_site: resource_site && resources.is_some() && !blocked_private,
             external_links: on_link.is_some(),
             context_menu: context_menu
                 .as_ref()
                 .map_or_else(Vec::new, |(items, _)| items.clone()),
             tabs: tabs.as_ref().map(|(labels, _)| labels.clone()),
+            // The base identifies local content. Never pass it as a network request.
             url: if blocked_private {
                 "about:blank".into()
             } else {
@@ -2303,10 +2458,29 @@ impl Piece for WebView {
 
         // Each command trigger → one patch. `watch` never fires for the initial value, so wiring
         // these does not issue a spurious command at build time (the initial URL loads via props).
+        if let (Some(seed), Some(loader)) = (seed, html.clone()) {
+            let source = loader.source.html.clone();
+            bind_seeded(
+                seed,
+                move || source.get(),
+                move |body| {
+                    send(loader.load(body.clone()));
+                },
+            );
+        }
         if let Some(go) = go {
+            let diagnostic = observer.clone();
             watch(
                 move || go.track(),
-                move |(), _| send(WebPatch::Load(url.get_untracked())),
+                move |(), _| {
+                    send(if let Some(loader) = &html {
+                        loader.load(loader.source.html.get_untracked())
+                    } else {
+                        let address = url.get_untracked();
+                        diagnostic.start(&address, false);
+                        WebPatch::Load(address)
+                    });
+                },
             );
         }
         if let Some(back) = back {
@@ -2322,13 +2496,24 @@ impl Piece for WebView {
             watch(move || stop.track(), move |(), _| send(WebPatch::Stop));
         }
         if let Some(reload) = reload {
-            watch(move || reload.track(), move |(), _| send(WebPatch::Reload));
+            let diagnostic = observer.clone();
+            watch(
+                move || reload.track(),
+                move |(), _| {
+                    diagnostic.reload();
+                    send(WebPatch::Reload);
+                },
+            );
         }
 
         if let Some(force_reload) = force_reload {
+            let diagnostic = observer.clone();
             watch(
                 move || force_reload.track(),
-                move |(), _| send(WebPatch::ForceReload),
+                move |(), _| {
+                    diagnostic.reload();
+                    send(WebPatch::ForceReload);
+                },
             );
         }
 
@@ -2367,6 +2552,7 @@ impl Piece for WebView {
             day_reactive::Scope::current().on_cleanup(move || delivery.abort());
         }
 
+        let js = js.or_else(|| suspended.as_ref().map(|_| JsHandle::new()));
         // Bind the eval handle to the realized node so `handle.eval(…)` knows where to send.
         if let Some(js) = js {
             js.renderer.set(renderer);
@@ -2378,6 +2564,18 @@ impl Piece for WebView {
                 }
             });
         }
+
+        let media = suspended.zip(js).map(|(binding, handle)| {
+            let controller =
+                controls::Media::new(handle, observer.clone(), binding.get_untracked());
+            let changed = controller.clone();
+            bind_seeded(
+                binding.get_untracked(),
+                move || binding.get(),
+                move |value| changed.set(*value),
+            );
+            controller
+        });
 
         // Page-state reports (`PAGE_STATE_REPORT`) land in `pending` and are published at most
         // once a frame: an engine announces each progress estimate, title and history change
@@ -2428,8 +2626,9 @@ impl Piece for WebView {
                 if *num >= 1.0 {
                     resolve(*num as u64, text);
                 } else if *num == PAGE_STATE_REPORT {
-                    if let (Some(sink), Some(state)) = (&page_states, decode_page_state(text)) {
-                        sink.report(state);
+                    if (page_states.is_some() || observer.enabled()) && let Some(state)=decode_page_state(text) {
+                        observer.progress(&state);
+                        if let Some(sink)=&page_states {sink.report(state)}
                     }
                 } else if *num == SCROLL_REPORT {
                     if let (Some(sink), Some(state)) = (&scroll_states, decode_scroll_state(text)) {
@@ -2451,6 +2650,7 @@ impl Piece for WebView {
                         let reply = messages
                             .iter()
                             .find(|(name, _)| *name == report.message.name)
+                            .filter(|_| message_policy.accepts(&report.message))
                             .and_then(|(_, handler)| handler(report.message));
                         send(WebPatch::ScriptReply {
                             id: report.id,
@@ -2480,6 +2680,9 @@ impl Piece for WebView {
                         });
                     });
                 } else if *num == browsing::PAGE_NOTICE {
+                    if observer.enabled() && let Ok(browsing::Notice::RendererGone{crashed}) = serde_json::from_str(text) {
+                        observer.emit(NavigationKind::RendererGone(RendererGone{crashed}));
+                    }
                     browse.notice(text);
                 } else if *num == context_menu::REPORT {
                     if let Some((items, callback)) = &context_menu
@@ -2510,12 +2713,15 @@ impl Piece for WebView {
                     match policy {
                         LinkPolicy::OpenSystem => open_system(text, &send),
                         LinkPolicy::InView if !app_link => {
+                            observer.start(text,false);
                             send(WebPatch::Load(text.clone()));
                         }
                         LinkPolicy::InView | LinkPolicy::Ignore => {}
                     }
                 } else if *num == 0.0 {
-                    url.set(text.clone());
+                    let Some(loaded) = observer.finish(text) else { return };
+                    url.set(loaded);
+                    if let Some(controller)=&media {controller.loaded()}
                     if let Some(callback) = &on_load {
                         callback();
                     }
@@ -2575,6 +2781,14 @@ impl WebRenderer {
         match self {
             Self::WebView => support() != day_spec::Support::Unsupported,
             Self::Servo => renderer::capabilities(self).is_some(),
+        }
+    }
+    /// Generated HTML uses a local resource namespace on surface renderers.
+    pub fn html_support(self) -> day_spec::Support {
+        match self {
+            Self::WebView => html_support(),
+            Self::Servo if self.available() => day_spec::Support::Emulated,
+            Self::Servo => day_spec::Support::Unsupported,
         }
     }
     /// Whether this renderer can present app commands on a web content hit.

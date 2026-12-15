@@ -39,6 +39,7 @@ unsafe extern "C" {
     fn day_webview_files_dismiss(w: *mut c_void);
     fn day_webview_content(w: *mut c_void, hooks: u64, scripts: *const c_char);
     fn day_webview_run(w: *mut c_void, script: *const c_char);
+    fn day_webview_html(w:*mut c_void,base:*const c_char,html:*const c_char);
     fn day_webview_load_initial(w: *mut c_void, url: *const c_char);
     fn day_webview_context_menu(
         handle: *mut c_void,
@@ -300,7 +301,7 @@ fn make(_backend: &mut Qt, p: &WebProps, id: NodeId) -> QtHandle {
             on_link,
             p.settings.zoom,
             p.settings.javascript,
-            has_content,
+            has_content || p.html.is_some(),
         )
     });
     // SAFETY: `handle` is the container `day_webview_new` just returned.
@@ -312,7 +313,11 @@ fn make(_backend: &mut Qt, p: &WebProps, id: NodeId) -> QtHandle {
         unsafe {
             day_webview_content(handle.0, hooks, cstr(&scripts_json(&p.content)).as_ptr());
         }
-        if p.session == 0 || !RETAINED.with(|r| r.borrow().contains(&p.session)) {
+    }
+    if p.session == 0 || !RETAINED.with(|r| r.borrow().contains(&p.session)) {
+        if let Some(doc)=&p.html {
+            unsafe {day_webview_html(handle.0,cstr(&doc.base_url).as_ptr(),cstr(&doc.html).as_ptr())};
+        } else if has_content {
             unsafe { day_webview_load_initial(handle.0, cstr(&url).as_ptr()) };
         }
     }
@@ -372,6 +377,7 @@ fn update(_backend: &mut Qt, h: &QtHandle, patch: &WebPatch) {
             // WebKit's rule lists; Qt filters through `request_filter`. QtWebEngine asks the
             // user about capture devices through its own permission flow.
             WebPatch::ContentRules(_) | WebPatch::MediaDecision { .. } => {}
+            WebPatch::LoadHtml(doc) => day_webview_html(h.0,cstr(&doc.base_url).as_ptr(),cstr(&doc.html).as_ptr()),
             WebPatch::Load(url) => day_webview_load(h.0, cstr(url).as_ptr()),
             WebPatch::Back => day_webview_back(h.0),
             WebPatch::Forward => day_webview_forward(h.0),

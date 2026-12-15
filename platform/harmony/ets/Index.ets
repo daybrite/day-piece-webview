@@ -18,6 +18,7 @@
 import { BuilderNode, FrameNode, UIContext } from '@kit.ArkUI';
 import { promptAction } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
+import { print } from '@kit.BasicServicesKit';
 import { fileIo as fs, fileUri, picker } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import nativeEntry from 'libentry.so';
@@ -125,6 +126,7 @@ class DayWebViewParams {
   foregroundLabel: string = '';
   backgroundLabel: string = '';
   ui: UIContext | undefined = undefined;
+  html: string = '';
   url: string = '';
   // Inline mode (docs/webview.md): the URL prefix of the bundled site under rawfile ('' =
   // remote mode). A main-document navigation outside it is blocked in onLoadIntercept and
@@ -302,6 +304,9 @@ function dayWebViewBuilder(params: DayWebViewParams) {
       console.info(`day-piece-webview: controller attached for ${params.id}`);
       setTimeout(() => {params.state.attach();if(params.resources||params.filter)nativeEntry.pieceEvent(params.id,'day-web-'+params.id,-3);}, 0);
     })
+    .onSearchResultReceive((event) => {
+      if (event) params.state.searchResult(event.numberOfMatches, event.isDoneCounting);
+    })
     .onPageBegin(() => { params.state.setLoading(true); })
     // Live page state (WebView::page_state): the controller re-reads and reports on each change.
     .onTitleReceive(() => { params.state.report(); })
@@ -314,6 +319,7 @@ function dayWebViewBuilder(params: DayWebViewParams) {
     .onPageEnd((event) => {
       params.state.setLoading(false);
       if (event !== undefined && !params.state.isDisposed()) {
+        if (event.url === 'about:blank' && params.html !== '') return;
         console.info(`day-piece-webview: page loaded: ${event.url}`);
         nativeEntry.pieceEvent(params.id, event.url);
       }
@@ -328,11 +334,13 @@ function dayWebViewBuilder(params: DayWebViewParams) {
         }
       }
       if (event === undefined || params.state.isDisposed() ||
-        params.inlinePrefix === '' || !event.data.isMainFrame()) {
+        (params.inlinePrefix === '' && params.state.localBase() === '') || !event.data.isMainFrame()) {
         return false; // remote mode and subframes do not dispatch app navigation
       }
       const url: string = event.data.getRequestUrl();
-      if (url.startsWith(params.inlinePrefix) || url === 'about:blank') {
+      const base = params.state.localBase();
+      if ((base !== '' ? (url.split('#')[0] === base.split('#')[0] || url.startsWith('data:')) :
+        url.startsWith(params.inlinePrefix)) || url === 'about:blank') {
         return false; // in-site: let the engine navigate
       }
       // Leaving the site: block and report (num -1 = the link report); the Rust side runs the
@@ -378,6 +386,13 @@ function make(ui: UIContext, id: number, props: string): FrameNode | undefined {
   const params: DayWebViewParams = new DayWebViewParams(controller, state);
   params.id = id;
   params.ui = ui;
+  if (canIUse('SystemCapability.Print.PrintFramework')) {
+    state.printPage = async (): Promise<void> => {
+      const title = controller.getTitle() || controller.getUrl();
+      const adapter = controller.createWebPrintDocumentAdapter(title);
+      await print.print(title, adapter, {}, ui.getHostContext() as common.UIAbilityContext);
+    };
+  }
   // Inline mode arrives as `day-inline<US><root>[<US><start>]` (0x1F-separated, the piece's own
   // props encoding): the site lives under rawfile `day/<root>/` (resources/arkui.rs staging),
   // which ArkWeb browses through `resource://rawfile/` URLs, so relative references resolve
@@ -434,7 +449,10 @@ function make(ui: UIContext, id: number, props: string): FrameNode | undefined {
     params.transparent = true;
     rest = rest.substring(('day-transparent' + SEP).length);
   }
-  if (rest.startsWith('day-inline' + SEP)) {
+  if (rest.startsWith('day-html' + SEP)) {
+    params.html = rest.substring(('day-html' + SEP).length);
+    params.url = 'about:blank';
+  } else if (rest.startsWith('day-inline' + SEP)) {
     const parts: string[] = rest.split(SEP);
     const root: string = parts.length > 1 ? parts[1] : '';
     const start: string = parts.length > 2 && parts[2] !== '' ? parts[2] : 'index.html';
@@ -448,10 +466,13 @@ function make(ui: UIContext, id: number, props: string): FrameNode | undefined {
     // Queued until the controller attaches, then run in order: the agent, then the first page
     // (a provider's view loads its first page itself, once its scheme is installed).
     state.command('desktop', '1');
-    if (!params.resources && !params.filter) {
+    if (!params.resources && !params.filter && !params.html) {
       params.deferLoad = true;
       state.command('load', params.url);
     }
+  }
+  if (params.html && !params.resources && !params.filter) {
+    state.command('html', params.html);
   }
   const node: BuilderNode<[DayWebViewParams]> = new BuilderNode(ui);
   try {
@@ -523,7 +544,13 @@ function update(id: number, cmd: string, arg: string): void {
   }
   // A filtered view's first page, once its scheme handler is installed: the Rust side asks
   // for it with an empty URL, since an inline site's address is composed here.
-  live.controller.command(cmd, cmd === 'load' && arg === '' ? live.params.url : arg);
+  if (cmd === 'load' && live.params.html && (arg === '' || arg === 'about:blank')) {
+    live.controller.command('html', live.params.html);
+  } else {
+    if (cmd === 'html') live.params.html = arg;
+    if (cmd === 'load') live.params.html = '';
+    live.controller.command(cmd, cmd === 'load' && arg === '' ? live.params.url : arg);
+  }
   // WebView::desktop_mode: a new agent, then the page again so the site answers it.
   if (cmd === 'desktop') {
     live.controller.command('reload', '');

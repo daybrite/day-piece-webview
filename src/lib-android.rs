@@ -27,6 +27,7 @@ day_toolkit_material::java_class! {
             hooks: jlong, content: JString, media_handler: jboolean, duties: jint,
             user_agent: JString)
             -> android.view.View,
+        static fn loadHtml(view: android.view.View, base: JString, html: JString),
         static fn promptAnswer(view: android.view.View, id: jlong, answer: JString),
         static fn trustHost(host: JString),
         static fn openIntent(url: JString) -> JString,
@@ -160,6 +161,14 @@ pub(crate) fn capability(method: &str) -> day_spec::Support {
     }
 }
 
+fn load_html(view: &AHandle, document: &HtmlDocument) {
+    java(|env| {
+        let base = JString::from_str(env, &document.base_url)?;
+        let html = JString::from_str(env, &document.html)?;
+        DayWebView::loadHtml(env, view.0.as_obj(), &base, &html)
+    });
+}
+
 fn make(_backend: &mut Material, p: &WebProps, id: NodeId) -> AHandle {
     if p.profile.private {
         return AHandle(day_toolkit_material::with_env(|env| {
@@ -170,7 +179,9 @@ fn make(_backend: &mut Material, p: &WebProps, id: NodeId) -> AHandle {
     // browses it through `file:///android_asset/` (exempt from the API-30 file-access
     // default). The URL is composed here; the Java side polices navigations against the
     // prefix and reports external ones back (LINK_REPORT).
-    let (url, prefix) = if p.inline_root.is_empty() {
+    let (url, prefix) = if let Some(document) = &p.html {
+        (String::new(), document.base_url.to_string())
+    } else if p.inline_root.is_empty() {
         (
             p.url.clone(),
             // Only a provider's own site is policed; `WebView::resources` only intercepts.
@@ -222,6 +233,9 @@ fn make(_backend: &mut Material, p: &WebProps, id: NodeId) -> AHandle {
             &user_agent,
         )
     });
+    if let Some(document) = &p.html {
+        load_html(&view, document);
+    }
     if p.scroll_reports {
         java(|env| DayWebView::reportScroll(env, view.0.as_obj()));
     }
@@ -301,6 +315,7 @@ fn update(_backend: &mut Material, h: &AHandle, patch: &WebPatch) {
     }
     // Commands cross as (code, url): 0=load, 1=back, 2=forward, 3=stop, 4=reload.
     let (code, url) = match patch {
+        WebPatch::LoadHtml(document) => return load_html(h, document),
         WebPatch::Load(u) => (0, u.as_str()),
         WebPatch::Back => (1, ""),
         WebPatch::Forward => (2, ""),

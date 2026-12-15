@@ -199,3 +199,29 @@ test('page scripts off sandboxes the frame without allow-scripts, and on lifts t
     scripts(7, true);
     assert.equal(attributes.has('sandbox'), false);
 });
+
+test('a resource worker starting up serves the newest article and respects teardown', async () => {
+    for (const released of [false, true]) {
+        const frame = {};
+        let dispose;
+        const bridge = runInNewContext(arm + '\n({attach_resources, navigate_browser})', {
+            crypto: {getRandomValues: a => a.fill(123)}, URL, Uint32Array,
+            document: {baseURI: 'https://example.test/'},
+            navigator: {serviceWorker: {
+                addEventListener() {},
+                async register() { return {active: {state: 'activated'}}; },
+            }},
+            dayHost: {dom: {
+                element: () => frame,
+                onRelease: (_, fn) => { dispose = fn; },
+                emit: assert.fail,
+            }},
+        });
+        const opening = bridge.attach_resources(1, '', 'first');
+        bridge.navigate_browser(1, 'second');
+        assert.equal(frame.src, undefined);
+        if (released) dispose();
+        await opening;
+        assert.equal(frame.src, released ? undefined : 'https://example.test/second');
+    }
+});

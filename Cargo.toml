@@ -110,6 +110,11 @@ harness = false
 required-features = ["appkit"]
 
 [[test]]
+name = "html-native"
+path = "tests/html-native.rs"
+harness = false
+
+[[test]]
 name = "runs-unseen-appkit"
 path = "tests/runs-unseen-appkit.rs"
 harness = false

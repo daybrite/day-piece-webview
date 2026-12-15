@@ -140,6 +140,8 @@ static std::string to_utf8(winrt::hstring const &h) {
 // Per-web-view state. Keyed by the day handle (the boxed Border) so async callbacks and later
 // operations find it, and a callback that outlives teardown is a safe no-op (find returns null).
 struct WebViewCtx {
+    std::wstring find_term;
+    uint64_t find_generation{};
     bool loading = false;
     HWND parent{}; // host window, the composition controller's parentWindow
     wrl::ComPtr<ICoreWebView2CompositionController> compositionController; // SendMouseInput, visual
@@ -1175,7 +1177,7 @@ static void on_engine_ready(void *handle, WebViewCtx *c2) {
     }
     if (c2->webview) {
         EventRegistrationToken startToken{};
-        c2->webview->add_NavigationStarting(wrl::Callback<ICoreWebView2NavigationStartingEventHandler>([handle](ICoreWebView2 *,ICoreWebView2NavigationStartingEventArgs *)->HRESULT {if(auto *ctx=find_ctx(handle)){ctx->loading=true;ctx->progress=0.1;report_state(ctx);}return S_OK;}).Get(),&startToken);
+        c2->webview->add_NavigationStarting(wrl::Callback<ICoreWebView2NavigationStartingEventHandler>([handle](ICoreWebView2 *,ICoreWebView2NavigationStartingEventArgs *)->HRESULT {if(auto *ctx=find_ctx(handle)){ctx->find_term.clear();++ctx->find_generation;ctx->loading=true;ctx->progress=0.1;report_state(ctx);}return S_OK;}).Get(),&startToken);
         // Page state: the remaining milestones of a load, and every title, history and URL change
         // (SourceChanged covers same-document navigations too).
         EventRegistrationToken stateToken{};
@@ -1710,6 +1712,95 @@ void day_webview_xaml_eval(void *handle, uint64_t req, const char *script) {
             const auto request=JSON::JsonObject::Parse(hs(script+13));
             const auto operation=to_utf8(request.GetNamedString(L"operation"));
             wrl::ComPtr<ICoreWebView2_2> web2;
+            if (operation == "find") {
+                wrl::ComPtr<ICoreWebView2_28> searchable;
+                wrl::ComPtr<ICoreWebView2Find> find;
+                wrl::ComPtr<ICoreWebView2Environment> env;
+                wrl::ComPtr<ICoreWebView2Environment15> factory;
+                wrl::ComPtr<ICoreWebView2FindOptions> options;
+                if (FAILED(c->webview.As(&searchable)) || FAILED(searchable->get_Find(&find)) ||
+                    FAILED(searchable->get_Environment(&env)) || FAILED(env.As(&factory)) ||
+                    FAILED(factory->CreateFindOptions(&options))) {
+                    eval_reply(id, req, eval_engine_error("Unsupported", "Find unavailable"));
+                    return;
+                }
+                const std::wstring term(request.GetNamedString(L"text").c_str());
+                const bool backwards = request.GetNamedBoolean(L"backwards");
+                const auto generation = ++c->find_generation;
+                INT32 count = 0;
+                if (term.empty()) {
+                    c->find_term.clear();
+                    find->Stop();
+                    eval_reply(id, req, "1\x1f" "false");
+                    return;
+                }
+                if (term == c->find_term && SUCCEEDED(find->get_MatchCount(&count)) && count > 0) {
+                    const HRESULT moved = backwards ? find->FindPrevious() : find->FindNext();
+                    eval_reply(id, req, SUCCEEDED(moved) ? "1\x1f" "true" : eval_engine_error("FindError", "Cannot select match"));
+                    return;
+                }
+                c->find_term.clear();
+                find->Stop();
+                options->put_FindTerm(term.c_str());
+                options->put_SuppressDefaultFindDialog(TRUE);
+                options->put_ShouldHighlightAllMatches(TRUE);
+                const HRESULT started = find->Start(options.Get(),
+                    wrl::Callback<ICoreWebView2FindStartCompletedHandler>(
+                        [handle, id, req, generation, backwards, term](HRESULT result) -> HRESULT {
+                            auto ctx = find_ctx(handle);
+                            INT32 matches = 0;
+                            wrl::ComPtr<ICoreWebView2_28> engine;
+                            wrl::ComPtr<ICoreWebView2Find> search;
+                            if (!ctx || ctx->id != id || ctx->find_generation != generation ||
+                                FAILED(result) || FAILED(ctx->webview.As(&engine)) ||
+                                FAILED(engine->get_Find(&search)) || FAILED(search->get_MatchCount(&matches))) {
+                                eval_reply(id, req, eval_engine_error("FindError", "Search interrupted"));
+                            } else {
+                                ctx->find_term = term;
+                                if (backwards && matches > 1) search->FindPrevious();
+                                eval_reply(id, req, matches > 0 ? "1\x1f" "true" : "1\x1f" "false");
+                            }
+                            return S_OK;
+                        }).Get());
+                if (FAILED(started)) eval_reply(id, req, eval_engine_error("FindError", "Cannot start search"));
+                return;
+            }
+            if(operation=="pdf" || operation=="print") {
+                wrl::ComPtr<ICoreWebView2_16> printer;
+                if(FAILED(c->webview.As(&printer)) || !printer) {
+                    eval_reply(id,req,eval_engine_error("Unsupported","Printing unavailable"));
+                    return;
+                }
+                if(operation=="print") {
+                    const HRESULT result=printer->ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_SYSTEM);
+                    eval_reply(id,req,SUCCEEDED(result) ? "1\x1f" "true" : eval_engine_error("PrintError","Cannot open print dialog"));
+                    return;
+                }
+                const HRESULT started=printer->PrintToPdfStream(nullptr,
+                    wrl::Callback<ICoreWebView2PrintToPdfStreamCompletedHandler>(
+                        [id,req](HRESULT result,IStream *stream)->HRESULT {
+                            if(FAILED(result) || !stream) {
+                                eval_reply(id,req,eval_engine_error("PdfError","Cannot render document"));
+                                return S_OK;
+                            }
+                            std::string pdf;
+                            char buffer[16384];
+                            for (;;) {
+                                ULONG count=0;
+                                HRESULT status=stream->Read(buffer,sizeof(buffer),&count);
+                                if(FAILED(status)) {
+                                    eval_reply(id,req,eval_engine_error("PdfError","Cannot read PDF stream"));
+                                    return S_OK;
+                                }
+                                pdf.append(buffer,count);
+                                if(status==S_FALSE || count==0) break;
+                            }
+                            eval_reply(id,req,"1\x1f\"" + base64(pdf) + "\"");
+                            return S_OK;
+                        }).Get());
+                if(FAILED(started)) eval_reply(id,req,eval_engine_error("PdfError","Export refused"));
+                return;
+            }
             wrl::ComPtr<ICoreWebView2CookieManager> manager;
             if(FAILED(c->webview.As(&web2)) || FAILED(web2->get_CookieManager(&manager))) {
                 eval_reply(id,req,eval_engine_error("StorageError","cookies unavailable"));return;

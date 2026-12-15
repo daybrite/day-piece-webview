@@ -288,6 +288,74 @@ pub(crate) fn request(web: &AnyObject, request: &str, done: impl Fn(String) + 's
         let store: Retained<AnyObject> = msg_send![&config, websiteDataStore];
         let jar: Retained<AnyObject> = msg_send![&store, httpCookieStore];
         match operation {
+            "suspend-media" => {
+                let supported: bool = msg_send![web,respondsToSelector:objc2::sel!(setAllMediaPlaybackSuspended:completionHandler:)];
+                if supported {
+                    let suspend = data["value"].as_bool().unwrap_or(false);
+                    if super::content_apple::change_suspension(web, suspend) {
+                        let block = RcBlock::new(move || done(format!("1{SEP}true")));
+                        let _: () = msg_send![web,setAllMediaPlaybackSuspended:suspend,completionHandler:&*block];
+                    } else {
+                        done(format!("1{SEP}true"));
+                    }
+                } else {
+                    done(engine_error("Unsupported", "Media suspension unavailable"));
+                }
+            }
+            "find" => {
+                let text = NSString::from_str(data["text"].as_str().unwrap_or_default());
+                let config: Retained<AnyObject> =
+                    msg_send![objc2::class!(WKFindConfiguration), new];
+                let _: () =
+                    msg_send![&config,setBackwards:data["backwards"].as_bool().unwrap_or(false)];
+                let _: () = msg_send![&config,setWraps:true];
+                let block = RcBlock::new(move |result: *mut AnyObject| {
+                    let found: bool = msg_send![result, matchFound];
+                    done(format!("1{SEP}{found}"));
+                });
+                let _: () = msg_send![web,findString:&*text,withConfiguration:&*config,completionHandler:&*block];
+            }
+            "pdf" => {
+                let block = RcBlock::new(
+                    move |pdf: *mut AnyObject, _: *mut objc2_foundation::NSError| {
+                        if pdf.is_null() {
+                            done(engine_error("PdfError", "Could not render PDF"));
+                        } else {
+                            let encoded: Retained<NSString> =
+                                msg_send![pdf,base64EncodedStringWithOptions:0usize];
+                            done(format!("1{SEP}\"{encoded}\""));
+                        }
+                    },
+                );
+                let _: () = msg_send![web,createPDFWithConfiguration:std::ptr::null::<AnyObject>(),completionHandler:&*block];
+            }
+            "print" => {
+                #[cfg(target_os = "macos")]
+                {
+                    let info: Retained<AnyObject> =
+                        msg_send![objc2::class!(NSPrintInfo), sharedPrintInfo];
+                    let operation: Retained<AnyObject> =
+                        msg_send![web,printOperationWithPrintInfo:&*info];
+                    let _: bool = msg_send![&operation, runOperation];
+                    done(format!("1{SEP}true"));
+                }
+                #[cfg(target_os = "ios")]
+                {
+                    let controller: Retained<AnyObject> = msg_send![
+                        objc2::class!(UIPrintInteractionController),
+                        sharedPrintController
+                    ];
+                    let formatter: Retained<AnyObject> = msg_send![web, viewPrintFormatter];
+                    let _: () = msg_send![&controller,setPrintFormatter:&*formatter];
+                    let rect: objc2_foundation::NSRect = msg_send![web, bounds];
+                    let shown: bool = msg_send![&controller,presentFromRect:rect,inView:web,animated:true,completionHandler:std::ptr::null::<block2::DynBlock<dyn Fn(*mut AnyObject,objc2::runtime::Bool,*mut AnyObject)>>()];
+                    if shown {
+                        done(format!("1{SEP}true"));
+                    } else {
+                        done(engine_error("Unsupported", "Printing unavailable"));
+                    }
+                }
+            }
             "navigation" => {
                 let state = page_state(web);
                 done(format!(

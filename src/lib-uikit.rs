@@ -265,7 +265,7 @@ define_class!(
         fn process_gone(&self, web: &WKWebView) {
             let listening = self.ivars().browse.get().renderer_gone;
             if !duties::process_gone(self.asking(web), listening) {
-                let _: *mut AnyObject = unsafe { msg_send![web, reload] };
+                super::content_apple::reload(web, false);
             }
         }
         #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
@@ -358,7 +358,8 @@ impl WebNav {
         // An address no engine loads (mailto:, tel:, an app's scheme) is another program's:
         // cancel and report it from any page. A bundled site reports every address outside
         // it below.
-        if self.ivars().inline_base.borrow().is_none() && !super::browsing::engine_scheme(&url) {
+        let html_link = super::content_apple::html_link(web_view, &url, subframe);
+        if html_link.is_none() && self.ivars().inline_base.borrow().is_none() && !super::browsing::engine_scheme(&url) {
             day_toolkit_uikit::emit(
                 self.ivars().node.get(),
                 Event::Custom {
@@ -369,7 +370,7 @@ impl WebNav {
             );
             return POLICY_CANCEL;
         }
-        let external = match &*self.ivars().inline_base.borrow() {
+        let external = html_link.unwrap_or_else(|| match &*self.ivars().inline_base.borrow() {
             Some(base) => !subframe && !url.starts_with(base.as_str()) && url != "about:blank",
             None => {
                 self.ivars().external_links.get()
@@ -381,7 +382,7 @@ impl WebNav {
                         subframe,
                     )
             }
-        };
+        });
         if external {
             day_toolkit_uikit::emit(
                 self.ivars().node.get(),
@@ -665,7 +666,12 @@ fn make(_backend: &mut Uikit, p: &WebProps, id: NodeId) -> Retained<UIView> {
         let scroll: *mut AnyObject = msg_send![&web, scrollView];
         let _: () = msg_send![scroll, setDelegate: &*nav];
     }
-    if !p.inline_root.is_empty() {
+    if let Some(document) = &p.html {
+        let document = document.clone();
+        first = Some(Box::new(move |web: &WKWebView| {
+            super::content_apple::load_html(web, &document);
+        }));
+    } else if !p.inline_root.is_empty() {
         // Inline mode (docs/webview.md): the assets tree is loose files in the app bundle, so
         // `loadFileURL:allowingReadAccessToURL:` is the whole load path; WebKit resolves the
         // page's relative references natively. Read access covers the site's own directory, or
@@ -804,15 +810,18 @@ fn update(_backend: &mut Uikit, h: &Retained<UIView>, patch: &WebPatch) {
             }
             WebPatch::PromptAnswer { id, answer } => duties::answer_prompt(*id, answer),
             // While the first page waits for its rule lists, a navigation takes its place.
+            WebPatch::LoadHtml(document) => {
+                let (loader, document) = (objc2::Message::retain(web), document.clone());
+                super::content_apple::navigate((&raw const **h) as usize, move || {
+                    super::content_apple::load_html(&loader, &document);
+                });
+            }
             WebPatch::Load(url) => {
                 let (loader, url) = (objc2::Message::retain(web), url.clone());
                 super::content_apple::navigate((&raw const **h) as usize, move || {
                     load_url(&loader, &url);
                 });
             }
-            // Nothing has loaded while the first page waits for its rules; it loads when they do.
-            WebPatch::Reload | WebPatch::ForceReload
-                if super::content_apple::holding((&raw const **h) as usize) => {}
             WebPatch::Back => {
                 let _: *mut AnyObject = msg_send![web, goBack];
             }
@@ -822,11 +831,8 @@ fn update(_backend: &mut Uikit, h: &Retained<UIView>, patch: &WebPatch) {
             WebPatch::Stop => {
                 let _: () = msg_send![web, stopLoading];
             }
-            WebPatch::ForceReload => {
-                let _: *mut AnyObject = msg_send![web, reloadFromOrigin];
-            }
-            WebPatch::Reload => {
-                let _: *mut AnyObject = msg_send![web, reload];
+            WebPatch::Reload | WebPatch::ForceReload => {
+                super::content_apple::reload(web, matches!(patch, WebPatch::ForceReload));
             }
             WebPatch::ReportState => {
                 let key = (&raw const **h) as usize;
@@ -854,7 +860,7 @@ fn update(_backend: &mut Uikit, h: &Retained<UIView>, patch: &WebPatch) {
                     })
                 });
                 if changed {
-                    let _: *mut AnyObject = msg_send![web, reload];
+                    super::content_apple::reload(web, false);
                 }
             }
         }

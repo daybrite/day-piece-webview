@@ -20,7 +20,9 @@ fn make(_backend: &mut ArkUi, p: &WebProps, id: NodeId) -> AHandle {
     // `props` is one string: the initial URL, or the inline-site marker the ArkTS side parses
     // (`day-inline<US><root><US><start>`, 0x1F-separated like the eval replies). The rawfile
     // URL itself is composed over there, next to the code that polices it.
-    let props = if p.inline_root.is_empty() {
+    let props = if let Some(doc)=&p.html {
+        format!("day-html{SEP}{}{SEP}{}",doc.base_url,doc.html,SEP=super::SEP)
+    } else if p.inline_root.is_empty() {
         p.url.clone()
     } else {
         format!(
@@ -169,6 +171,10 @@ fn update(_backend: &mut ArkUi, h: &AHandle, patch: &WebPatch) {
         return;
     }
     let (cmd, arg) = match patch {
+        WebPatch::LoadHtml(doc) => {
+            piece::update(h,"html",&format!("{}{}{}",doc.base_url,super::SEP,doc.html));
+            return;
+        }
         WebPatch::Load(u) => ("load", u.as_str()),
         WebPatch::Back => ("back", ""),
         WebPatch::Forward => ("forward", ""),

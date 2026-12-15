@@ -7,6 +7,15 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 ## Unreleased
 
+- Added generated HTML with an HTTP(S) base, shared article buffers, reactive
+  updates, and a reader mode that discards the previous document's history.
+  Check `html_support()` for native and emulated loading. Renderer integrations
+  should handle `WebProps::html` and `WebPatch::LoadHtml`.
+- Added frame and script message origin policies, navigation observations and
+  on-demand page diagnostics.
+- Added media suspension, find in page, printing and PDF export. See the
+  [engine support table](docs/webview.md#capabilities-by-engine) for availability.
+
 - New: `WebView::runs_unseen(true)` keeps a page running while its view is not on screen.
   WebKit suspends the process of a page nobody can see a few seconds after its load ends (a
   window behind another, a sleeping display), which stopped a script that was waiting on a

@@ -11,13 +11,16 @@ import { test } from 'node:test';
 // the actual Web component is compile-checked by hvigor and exercised in HarmonyOS CI.
 const source = readFileSync(new URL('../platform/harmony/ets/Controller.ets', import.meta.url), 'utf8')
   .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+const util = { Base64Helper: class {
+  encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); }
+} };
 const cookieCalls = [];
 const webview = { WebCookieManager: {
   fetchCookieSync: (url, privateMode) => { cookieCalls.push(['read', url, privateMode]); return 'session=fixture'; },
   configCookieSync: (url, cookie, privateMode, httpOnly) => cookieCalls.push(['write', url, cookie, privateMode, httpOnly]),
 } };
 const { Controller, evalPayload, desktopAgent, messageReport } = runInNewContext(
-  `${stripTypeScriptTypes(source)}\n({ Controller, evalPayload, desktopAgent, messageReport })`, { console, webview, setTimeout, clearTimeout },
+  `${stripTypeScriptTypes(source)}\n({ Controller, evalPayload, desktopAgent, messageReport })`, { console, webview, util, setTimeout, clearTimeout },
 );
 const ARKWEB_AGENT = 'Mozilla/5.0 (Phone; OpenHarmony 5.0) AppleWebKit/537.36 (KHTML, like Gecko) ' +
   'Chrome/114.0.0.0 Safari/537.36 ArkWeb/4.1.6.1 Mobile';
@@ -27,8 +30,15 @@ function setup(runJavaScript = () => Promise.resolve('1\x1fvalue')) {
   const replies = [];
   const controller = new Controller({
     runJavaScript,
+    createPdf: async () => ({pdfArrayBuffer: () => Buffer.from('%PDF-fixture')}),
     getUrl: () => "https://fixture.example/second",
     getTitle: () => "Fixture page",
+    loadData: (...args) => commands.push(['html', ...args]),
+    pauseAllMedia: () => commands.push(['pause']),
+    resumeAllMedia: () => commands.push(['play']),
+    searchAllAsync: text => commands.push(['find',text]),
+    searchNext: forward => commands.push(['next',forward]),
+    clearMatches: () => commands.push(['clear']),
     loadUrl: url => commands.push(['load', url]),
     refresh: () => commands.push(['reload']),
     removeCache: disk => commands.push(['cache',disk]),
@@ -276,4 +286,59 @@ test('page message envelopes become the front-end report, and replies run in the
   controller.attach();
   controller.command('run', 'window.__dayMessageReply&&window.__dayMessageReply(41,null)');
   assert.deepEqual(ran, ['window.__dayMessageReply&&window.__dayMessageReply(41,null)']);
+});
+
+test('generated documents load and reload from memory until a URL replaces them', () => {
+  const s = setup();
+  const base = 'https://org.example.reader/';
+  const body = '<p>café\u001f</p>';
+  s.controller.command('html', base + '\u001f' + body);
+  s.controller.attach();
+  s.controller.command('reload','');
+  s.controller.command('forceReload','');
+  const expected = ['html', body, 'text/html', 'UTF-8', base, base];
+  assert.deepEqual(s.commands, [expected,expected,expected]);
+  s.controller.command('load','https://publisher.invalid/');
+  s.controller.command('reload','');
+  assert.deepEqual(s.commands.slice(3), [['load','https://publisher.invalid/'],['reload']]);
+});
+
+test('media suspension is paired and search finishes only after counting', () => {
+  const s = setup();
+  s.controller.attach();
+  const send = (id, request) => s.controller.evaluate(id, 'day-web-data:' + JSON.stringify(request));
+  send(1,{operation:'suspend-media',value:true});
+  send(2,{operation:'suspend-media',value:true});
+  send(3,{operation:'suspend-media',value:false});
+  send(4,{operation:'find',text:'fixture'});
+  s.controller.searchResult(1,false);
+  assert(!s.replies.some(([id])=>id===4));
+  s.controller.searchResult(3,true);
+  send(5,{operation:'find',text:'fixture',backwards:true});
+  s.controller.searchResult(3,true);
+  send(6,{operation:'find',text:''});
+  assert.deepEqual(s.commands,[['pause'],['play'],['find','fixture'],['next',false],['clear']]);
+  assert.deepEqual(s.replies.filter(([id])=>id>3),[[4,'1\x1ftrue'],[5,'1\x1ftrue'],[6,'1\x1ffalse']]);
+});
+
+test('PDF and print completion are delivered to their own requests', async () => {
+  const s = setup();
+  s.controller.attach();
+  s.controller.printPage = async () => { s.commands.push(['print']); };
+  s.controller.evaluate(9, 'day-web-data:{"operation":"pdf"}');
+  s.controller.evaluate(10, 'day-web-data:{"operation":"print"}');
+  await drain();
+  assert.deepEqual(s.commands, [['print']]);
+  assert.deepEqual(s.replies, [
+    [9, '1\x1f' + JSON.stringify(Buffer.from('%PDF-fixture').toString('base64'))],
+    [10, '1\x1ftrue'],
+  ]);
+});
+
+test('devices without a print service reject the command explicitly', () => {
+  const s = setup();
+  s.controller.attach();
+  s.controller.evaluate(11, 'day-web-data:{"operation":"print"}');
+  assert.equal(s.replies[0][0], 11);
+  assert.match(s.replies[0][1], /^0\x1fUnsupported\x1f/);
 });

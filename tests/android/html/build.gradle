@@ -1,0 +1,21 @@
+// Copyright © The Daybrite Project
+// SPDX-License-Identifier: MPL-2.0
+// Synthetic host for the actual Android WebView implementation.
+plugins { id 'com.android.application' version '9.5.3' }
+
+android {
+    namespace 'dev.daybrite.fixture.html'
+    compileSdk 36
+    defaultConfig {
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '1.0'
+    }
+    sourceSets.main.java.srcDir '../../../src'
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.18.0'
+    implementation 'androidx.fragment:fragment:1.9.1'
+}

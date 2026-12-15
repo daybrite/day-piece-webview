@@ -916,7 +916,7 @@ public final class DayWebView {
     /** WebView::desktop_mode changed: apply it and reload, so the site answers the new agent. */
     public static void setDesktopMode(View view, boolean desktop) {
         if (view instanceof WebView && !DEAD.contains(view) && applyDesktop((WebView) view, desktop)) {
-            ((WebView) view).reload();
+            reload((WebView) view);
         }
     }
 
@@ -930,7 +930,7 @@ public final class DayWebView {
         WebView web = (WebView) view;
         if (web.getSettings().getJavaScriptEnabled() != enabled) {
             web.getSettings().setJavaScriptEnabled(enabled);
-            web.reload();
+            reload(web);
         }
     }
 
@@ -1201,12 +1201,13 @@ public final class DayWebView {
     public static void release(View view) {
         if(!(view instanceof WebView))return;
         WebView web=(WebView)view;
+        SEARCHES.remove(web);
         IDS.remove(web);TAB_LABELS.remove(web);LOADING.remove(web);LAST_STATE.remove(web);
         MEDIA_HANDLER.remove(web);PAGE_START_SCRIPTS.remove(web);
         MESSAGES.values().removeIf(pending -> pending.web == web);
         cancelPrompts(web);MAIN_URL.remove(web);BROWSING.remove(web);endBlobs(web,"the page was closed");
         if(SINKS.remove(web)!=null) web.removeJavascriptInterface("__dayDownloads");
-        DOCUMENTS.remove(web);USER_AGENTS.remove(web);
+        DOCUMENTS.remove(web);USER_AGENTS.remove(web);LOCAL_HTML.remove(web);
         if(DEAD.remove(web)) {
             // A view without a renderer takes no call but destroy().
             if(web.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)web.getParent()).removeView(web);
@@ -1291,6 +1292,8 @@ public final class DayWebView {
             }
             @Override
             public void onPageStarted(WebView view, String startedUrl, android.graphics.Bitmap favicon) {
+                Search search = SEARCHES.remove(view);
+                if (search != null) search.finish(id, false);
                 LOADING.put(view, true);
                 endBlobs(view, "the page was left");
                 reportState(view);
@@ -1359,6 +1362,13 @@ public final class DayWebView {
                 return true;
             }
             @Override
+            public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
+                // The inline link policy applies to the top-level document. In particular,
+                // an embedded player may redirect within its own frame.
+                if (!request.isForMainFrame() && LOCAL_HTML.containsKey(view)) return false;
+                return shouldOverrideUrlLoading(view, request.getUrl().toString());
+            }
+            @Override
             @SuppressWarnings("deprecation") // the String overload runs on every API level
             public boolean shouldOverrideUrlLoading(WebView view, String target) {
                 if(TAB_LABELS.containsKey(view) && target.startsWith("day-tab://")) {
@@ -1371,7 +1381,13 @@ public final class DayWebView {
                     DayBridge.nativeOnEvent(id, 12, -1.0, target);
                     return true;
                 }
-                if (!inline || target.startsWith(inlinePrefix)) {
+                String[] local = LOCAL_HTML.get(view);
+                if (local != null) {
+                    // A document owns its fragments, not every URL under the base.
+                    if ("about:blank".equals(target) || target.split("#", 2)[0].equals(local[0].split("#", 2)[0])) {
+                        return false;
+                    }
+                } else if (!inline || target.startsWith(inlinePrefix)) {
                     return false; // in-site (or remote mode): let the WebView navigate
                 }
                 // Inline mode leaving the site: cancel and report (num -1 = the link report);
@@ -1420,7 +1436,21 @@ public final class DayWebView {
                 WebStorage storage = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
                     ? WebViewCompat.getProfile(web).getWebStorage() : WebStorage.getInstance();
                 String operation = request.optString("operation");
-                if (operation.equals("navigation")) {
+                if (operation.equals("find")) {
+                    find(web, nodeId, req, request.optString("text"), request.optBoolean("backwards"));
+                } else if (operation.equals("print")) {
+                    android.print.PrintManager printer = (android.print.PrintManager)
+                        web.getContext().getSystemService(android.content.Context.PRINT_SERVICE);
+                    String title = web.getTitle();
+                    if (title == null || title.isEmpty()) title = web.getContext().getApplicationInfo()
+                        .loadLabel(web.getContext().getPackageManager()).toString();
+                    if (printer == null) {
+                        DayBridge.nativeOnEvent(nodeId,12,req,evalError("print service unavailable"));
+                    } else {
+                        printer.print(title, web.createPrintDocumentAdapter(title), null);
+                        DayBridge.nativeOnEvent(nodeId,12,req,"1\u001Ftrue");
+                    }
+                } else if (operation.equals("navigation")) {
                     JSONObject state = new JSONObject();
                     state.put("url", web.getUrl() == null ? "" : web.getUrl());
                     state.put("title", web.getTitle() == null ? "" : web.getTitle());
@@ -1474,6 +1504,57 @@ public final class DayWebView {
         });
     }
 
+    private static final class Search {
+        String query = "";
+        int count;
+        double pending;
+        void finish(long node, boolean found) {
+            if (pending == 0) return;
+            double request = pending;
+            pending = 0;
+            DayBridge.nativeOnEvent(node, 12, request, "1\u001F" + found);
+        }
+    }
+    private static final Map<WebView, Search> SEARCHES = new WeakHashMap<>();
+    private static void find(WebView web, long node, double request, String text, boolean backwards) {
+        Search state = SEARCHES.computeIfAbsent(web, ignored -> new Search());
+        state.finish(node, false);
+        state.pending = request;
+        if (text.isEmpty()) {
+            web.clearMatches();
+            state.query = "";
+            state.finish(node, false);
+        } else if (state.query.equals(text) && state.count > 0) {
+            web.findNext(!backwards);
+            state.finish(node, true);
+        } else {
+            state.query = text;
+            state.count = 0;
+            web.setFindListener((active, count, done) -> {
+                if (!done || state.pending != request) return;
+                state.count = count;
+                if (backwards && count > 1) web.findNext(false);
+                state.finish(node, count > 0);
+            });
+            web.findAllAsync(text);
+        }
+    }
+
+    private static final Map<WebView, String[]> LOCAL_HTML = new WeakHashMap<>();
+
+    public static void loadHtml(View view, String base, String html) {
+        if (!(view instanceof WebView) || DEAD.contains(view)) return;
+        WebView web = (WebView) view;
+        LOCAL_HTML.put(web, new String[]{base, html});
+        web.loadDataWithBaseURL(base, html, "text/html", "UTF-8", base);
+    }
+
+    private static void reload(WebView web) {
+        String[] local = LOCAL_HTML.get(web);
+        if (local == null) web.reload();
+        else web.loadDataWithBaseURL(local[0], local[1], "text/html", "UTF-8", local[0]);
+    }
+
     /** Imperative commands: 0=load, 1=back, 2=forward, 3=stop, 4=reload. */
     private static final java.util.WeakHashMap<WebView, Integer> reloadCacheModes = new java.util.WeakHashMap<>();
     private static void restoreReloadCacheMode(WebView web) {
@@ -1489,6 +1570,7 @@ public final class DayWebView {
         switch (code) {
             case 0:
                 if (url != null && !url.isEmpty()) {
+                    LOCAL_HTML.remove(web);
                     allowFileUrl(web, url);
                     web.loadUrl(url);
                 }
@@ -1508,12 +1590,12 @@ public final class DayWebView {
                 web.stopLoading();
                 break;
             case 4:
-                web.reload();
+                reload(web);
                 break;
             case 5:
                 if (!reloadCacheModes.containsKey(web)) reloadCacheModes.put(web, web.getSettings().getCacheMode());
                 web.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_NO_CACHE);
-                web.reload();
+                reload(web);
                 break;
             default:
                 break;

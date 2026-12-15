@@ -432,6 +432,7 @@ pub(crate) fn apply_settings(state: &State, web: &servo::WebView) {
 }
 pub(crate) fn update(state: &Rc<State>, web: &servo::WebView, patch: &WebPatch) {
     match patch {
+        WebPatch::LoadHtml(_) => {}
         WebPatch::Load(url) => {
             if let Ok(url) = url::Url::parse(&state.internal_url(url)) {
                 *state.allowed_url.borrow_mut() = url.to_string();

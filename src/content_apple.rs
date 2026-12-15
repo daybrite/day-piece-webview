@@ -18,10 +18,12 @@ use day_spec::{Event, NodeId};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_foundation::{NSArray, NSError, NSString};
+use objc2_foundation::{NSArray, NSError, NSString, NSURL};
 
 use crate::content::Transport;
-use crate::{ContentRuleList, Frames, InjectAt, PageContent, ScriptMessage, WebPatch};
+use crate::{
+    ContentRuleList, Frames, HtmlDocument, InjectAt, PageContent, ScriptMessage, WebPatch,
+};
 
 /// WebKit's reply handler: the reply value, or an error message.
 type ReplyBlock = RcBlock<dyn Fn(*mut AnyObject, *mut NSString)>;
@@ -166,6 +168,9 @@ struct ViewContent {
     messages: Option<Retained<Messages>>,
     node: Cell<NodeId>,
     emit: fn(NodeId, Event),
+    // WKWebView.reload() makes a network request for a loadHTMLString base URL.
+    html: RefCell<Option<HtmlDocument>>,
+    suspended: Cell<bool>,
     /// The rule-list generations and the first page load they hold.
     rules: crate::content::RuleGate,
 }
@@ -210,6 +215,8 @@ pub(crate) fn attach(
         messages,
         node: Cell::new(node),
         emit,
+        html: RefCell::new(None),
+        suspended: Cell::new(false),
         rules: crate::content::RuleGate::default(),
     });
     VIEWS.with(|views| views.borrow_mut().insert(view, state.clone()));
@@ -252,6 +259,65 @@ fn add_handler(controller: &AnyObject, handler: &Messages, name: &str) {
     }
 }
 
+/// Use the native document loader so subframe requests have a real web origin.
+/// An HTML <base> element alone only changes relative URL resolution.
+pub(crate) fn load_html(web: &AnyObject, document: &HtmlDocument) {
+    let Some(base) = NSURL::URLWithString(&NSString::from_str(&document.base_url)) else {
+        return;
+    };
+    VIEWS.with(|views| {
+        if let Some(state) = views.borrow().get(&(std::ptr::from_ref(web) as usize)) {
+            state.html.replace(Some(document.clone()));
+        }
+    });
+    let html = NSString::from_str(&document.html);
+    let _: *mut AnyObject = unsafe { msg_send![web, loadHTMLString: &*html, baseURL: &*base] };
+}
+
+/// A generated document owns just its URL and fragments, never a URL prefix.
+/// Returning None restores ordinary link handling after an explicit in-view navigation.
+pub(crate) fn html_link(web: &AnyObject, target: &str, subframe: bool) -> Option<bool> {
+    VIEWS.with(|views| {
+        let views = views.borrow();
+        let document = views
+            .get(&(std::ptr::from_ref(web) as usize))?
+            .html
+            .borrow();
+        let base = &document.as_ref()?.base_url;
+        Some(
+            !subframe
+                && target != "about:blank"
+                && target.split('#').next() != base.split('#').next(),
+        )
+    })
+}
+
+/// WebKit counts suspension calls, so a reload or duplicate command must not nest them.
+pub(crate) fn change_suspension(web: &AnyObject, value: bool) -> bool {
+    VIEWS.with(|views| {
+        views
+            .borrow()
+            .get(&(std::ptr::from_ref(web) as usize))
+            .is_some_and(|state| state.suspended.replace(value) != value)
+    })
+}
+
+/// Settings changes and process recovery must restore the same local snapshot too.
+pub(crate) fn reload(web: &AnyObject, force: bool) {
+    let key = std::ptr::from_ref(web) as usize;
+    if holding(key) {
+        return;
+    }
+    let document = VIEWS.with(|views| views.borrow().get(&key)?.html.borrow().clone());
+    if let Some(document) = document {
+        load_html(web, &document);
+    } else if force {
+        let _: *mut AnyObject = unsafe { msg_send![web, reloadFromOrigin] };
+    } else {
+        let _: *mut AnyObject = unsafe { msg_send![web, reload] };
+    }
+}
+
 /// A navigation the app asked for (`WebPatch::Load`). While the view's first page waits for its
 /// rule lists, this navigation takes its place and waits too, so the page the app asked for
 /// last loads, filtered; otherwise it runs now.
@@ -259,7 +325,10 @@ pub(crate) fn navigate(view: usize, load: impl FnOnce() + 'static) {
     let state = VIEWS.with(|views| views.borrow().get(&view).cloned());
     let load: Box<dyn FnOnce()> = Box::new(load);
     let now = match state {
-        Some(state) => state.rules.redirect(load),
+        Some(state) => {
+            state.html.take();
+            state.rules.redirect(load)
+        }
         None => Some(load),
     };
     if let Some(now) = now {
@@ -269,7 +338,7 @@ pub(crate) fn navigate(view: usize, load: impl FnOnce() + 'static) {
 
 /// Whether the view's first page is still waiting for its rule lists: a reload then has nothing
 /// to reload, and the held load will run anyway.
-pub(crate) fn holding(view: usize) -> bool {
+fn holding(view: usize) -> bool {
     VIEWS.with(|views| {
         views
             .borrow()

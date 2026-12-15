@@ -5,8 +5,9 @@ description: "Load web content in a Day app, handle navigation, and manage view 
 <!-- Copyright © The Daybrite Project; SPDX-License-Identifier: CC-BY-SA-4.0 -->
 # Web view integration
 
-Use `web_view` for URLs, `web_view_inline` for bundled sites, and
-[`web_view_resources`](resource-provider.md) for app-provided bytes. All return a `WebView`
+Use `web_view` for URLs, `web_view_inline` for bundled sites, `web_view_html` for
+generated HTML, and [`web_view_resources`](resource-provider.md)
+for app-provided bytes. Each builds a `WebView`
 that implements Day's `Piece` and accepts layout, accessibility, and ID decorators.
 
 The examples below belong in a Day app with `day::resources!()`. Names such as
@@ -254,6 +255,115 @@ The web view grows in both directions. A `column` containing controls followed b
 lets it use the remaining height. Give an embedded preview a bounded frame; avoid putting an
 unbounded web view inside a scrolling container. Native child-window hosts need particular care
 with clipping and overlapping controls; see [Platforms](platforms.md).
+
+## Generated HTML and reader views
+
+Use `web_view_html` for trusted markup or `web_view_html_shared` for an
+`Arc<str>` you already own. The shared version avoids copying the article on
+each signal read. Native conversion and policy injection may still allocate.
+Use a dedicated app-controlled HTTP(S) base and sanitize third-party markup.
+Scripts can receive the privileges of the document origin, including web storage.
+
+```rust
+use day_piece_webview::{HtmlError, WebView, web_view_html};
+use day_reactive::{Signal, Trigger};
+
+fn article_view(document: Signal<String>, show: Trigger) -> Result<WebView, HtmlError> {
+    Ok(web_view_html(document, "https://org.example.reader/")?.go(show))
+}
+```
+
+The default reads the signal on creation and each time `show` fires. Reload
+uses the displayed snapshot. To update automatically, use `.reactive_html(true)`
+and omit the trigger. Each distinct article loads in the existing view.
+For a fresh engine with no previous article in its Back list, call
+`.reader_documents()` last. This returns a piece that rebuilds on each distinct
+article and disables the Go trigger, retained session and swipe navigation.
+
+An article can supply its own `<base href>` for publisher-relative links.
+Use `.on_external_link()` for outbound links. For an embedded player that
+requires an app referrer, choose a native loader, supply your HTTPS app identity
+and allow the iframe to send the origin with
+`referrerpolicy="strict-origin-when-cross-origin"`. No hosted wrapper is required.
+Referrer delivery depends on the engine and the provider's embedding policy.
+
+### Capabilities by engine
+
+| Engine | Generated HTML | Media suspension | Find | Print | PDF bytes |
+| --- | --- | --- | --- | --- | --- |
+| WKWebView on AppKit, macOS GTK and UIKit | Native | Native | Native | Native | Yes |
+| Android WebView | Native | Script | Native | Native | No |
+| Linux WebKitGTK | Native | Script | Native | Native | No |
+| Qt WebEngine | Native | Script | Native | Native | Yes |
+| WebView2 on WinUI and XAML | Local resource | Script | Native or script | Native | Yes |
+| ArkWeb | Native | Native | Native | Native | Yes |
+| Web DOM | Local resource | Script | Script | Browser | No |
+| Servo | Local resource | Script | Script if available | Unavailable | No |
+
+Check `html_support()`, `media_suspension_support()`, `find_support()`,
+`print_support()` and `pdf_support()` on the selected `WebRenderer`.
+The free functions describe the default platform engine. Qt needs WebEngine.
+An unavailable loader returns `HtmlError::Unsupported`. Invalid bases and
+credentials return `HtmlError::InvalidBase`.
+
+A local resource loader reports `Support::Emulated`. It reserves the view's
+resource provider, serves the page under a local URL and supplies a base for
+relative links. Its security origin and referrer follow the local URL. Web DOM
+requires the resource worker and a secure context. Use `web_view_resources`
+for a tree of files or custom headers. Emulated commands need accessible
+page content and browser support. A runtime may return `EvalError::Unsupported`.
+
+### Frame and message policies
+
+```rust
+use day_piece_webview::{Frames, HtmlError, WebView, web_view_html};
+
+fn reader(html: String) -> Result<WebView, HtmlError> {
+    Ok(web_view_html(html, "https://org.example.reader/")?
+        .allowed_frame_origins(["https://media.example"])?
+        .script_message_frames(Frames::Main)
+        .script_message_origins(["https://org.example.reader"])?)
+}
+```
+
+The first list adds a `frame-src` content security policy before the article.
+It governs embedded documents and leaves the article's other policies in force.
+The message settings restrict delivery to application handlers. They require
+the renderer to verify the requested frame or sender origin. Missing evidence
+causes rejection. Use complete HTTP(S) origins with optional ports. Paths and
+wildcards are rejected. An empty list denies all. Without a policy the view
+keeps the existing behavior. Always validate message contents separately.
+
+### Media, search and output
+
+Bind `.media_suspended(hidden)` to a boolean signal, or await
+`js.pause_all_media()` and `js.resume_all_media()` on the attached `JsHandle`.
+Repeated suspension is idempotent. Script emulation pauses accessible audio
+and video elements and remembers which were playing. It cannot reach isolated
+third-party players. Browser autoplay rules can prevent resumption.
+
+Await `js.find_in_page(query, backwards)` to select a match. An empty query
+clears the search. `js.print()` requests a print dialog. Success only confirms
+the request. `js.pdf()` returns PDF bytes directly on supported engines.
+On HarmonyOS, apps that invoke the print dialog must declare
+`ohos.permission.PRINT` in the app's `[permissions.raw]` entry for `ohos`.
+The device also needs the system print service.
+
+### Observing navigation
+
+`.on_navigation(handler)` reports a document ID, URL, monotonic start time,
+elapsed seconds and event kind. Changes of address, blocked requests, failures
+and renderer exits depend on what the engine reports. For generated HTML the
+opt-in observer adds a visible `day-document-id` query parameter to the load
+URL. Each new document increments it and reloads keep it. Late completions
+from older documents are ignored. The URL binding reports the original base.
+This identifier is for correlation only.
+
+Await `js.diagnostics()` for a snapshot of navigation timing, redirect count,
+HTTP status, resource durations and transfer sizes, and top-level media counts.
+The browser can omit or redact details, especially for cross-origin resources.
+The piece does no background polling or persistent logging. Treat URLs and
+query parameters as private when collecting diagnostics.
 
 ## Bundled help, editors, and players
 

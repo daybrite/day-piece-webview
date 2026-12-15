@@ -196,10 +196,23 @@ static uint64_t g_next_file_question = 1;
 // against the bundled site's (scheme, path-prefix). Anything leaving the site is canceled and
 // reported through `link_cb`; the Rust side runs the app's LinkPolicy (events are enqueue-only,
 // so the decision cannot come back through this override). Remote views keep the default page.
+#include <QWebEngineFindTextResult>
+#include <QPrinter>
+#include <QPrintDialog>
+#include <memory>
 class DayWebPage : public QWebEnginePage {
 public:
     uint64_t id = 0;
     bool takesFiles = false; // WebView::on_file_chooser: the app answers file inputs
+    bool settingHtml=false;
+    QUrl localBase;
+    QString localHtml;
+    bool restoreHtml() {
+        if (localBase.isEmpty()) return false;
+        settingHtml=true;
+        setHtml(localHtml,localBase);
+        return true;
+    }
     QString pathPrefix; // "/day/assets/<root>/"
     void (*linkCb)(uint64_t, const char *) = nullptr;
 
@@ -244,6 +257,15 @@ protected:
     }
     bool acceptNavigationRequest(const QUrl &url, NavigationType type, bool isMainFrame) override {
         (void)type;
+        if (isMainFrame && !localBase.isEmpty()) {
+            if (settingHtml && url.scheme()=="data") {
+                settingHtml=false;
+                return true;
+            }
+            if (url.matches(localBase,QUrl::RemoveFragment) || url == QUrl("about:blank")) return true;
+            if (linkCb) linkCb(id,url.toEncoded().constData());
+            return false;
+        }
         if (pathPrefix.isEmpty() || !isMainFrame)
             return true;
         const bool inside = (pathPrefix.startsWith("day-resource:") && url.toString().startsWith(pathPrefix)) || (url.scheme() == QStringLiteral("qrc") &&
@@ -399,8 +421,13 @@ public:
             view->setParent(nullptr);
     }
     void load(const QString &url) {
-        if (view && !url.isEmpty())
+        if (view && !url.isEmpty()) {
+            if (auto *page=dynamic_cast<DayWebPage *>(view->page())) {
+                page->localBase.clear();
+                page->localHtml.clear();
+            }
             view->load(QUrl::fromUserInput(url));
+        }
     }
 };
 
@@ -563,6 +590,20 @@ void day_webview_run(void *w, const char *script) {
         v->page()->runJavaScript(QString::fromUtf8(script), QWebEngineScript::MainWorld);
 }
 
+void day_webview_html(void *w,const char *base,const char *html) {
+    auto *view=static_cast<DayWebView *>(w)->view;
+    if (!view) return;
+    auto *page=dynamic_cast<DayWebPage *>(view->page());
+    if (!page) return;
+    page->localBase=QUrl(QString::fromUtf8(base));
+    page->localHtml=QString::fromUtf8(html);
+    page->restoreHtml();
+}
+static bool restore_html(void *w) {
+    auto *view=static_cast<DayWebView *>(w)->view;
+    auto *page=view ? dynamic_cast<DayWebPage *>(view->page()) : nullptr;
+    return page && page->restoreHtml();
+}
 void day_webview_load_initial(void *w, const char *url) {
     static_cast<DayWebView *>(w)->load(QString::fromUtf8(url));
 }
@@ -682,6 +723,35 @@ void day_webview_eval(void *w, uint64_t req, const char *script) {
         auto reply=[id,req](const QByteArray &json) {if(g_eval_cb){const auto payload=QByteArray("1\x1f")+json;g_eval_cb(id,req,payload.constData());}};
         if (!state) {if(g_eval_cb)g_eval_cb(id,req,day_webview_eval_error("profile unavailable").c_str());return;}
         const auto operation=data["operation"].toString();
+        if(operation=="find") {
+            QWebEnginePage::FindFlags flags;
+            if(data["backwards"].toBool()) flags |= QWebEnginePage::FindBackward;
+            self->view->page()->findText(data["text"].toString(),flags,[reply](const QWebEngineFindTextResult &result) {
+                reply(result.numberOfMatches()>0 ? "true" : "false");
+            });
+            return;
+        }
+        if (operation == "print") {
+            auto view = self->view;
+            auto printer = std::make_shared<QPrinter>();
+            auto dialog = new QPrintDialog(printer.get(), view);
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            QObject::connect(dialog, &QDialog::accepted, view, [view, printer]() {
+                // The printer must live until WebEngine completes the asynchronous job.
+                QObject::connect(view, &QWebEngineView::printFinished, view,
+                                 [printer](bool) {}, Qt::SingleShotConnection);
+                view->print(printer.get());
+            });
+            dialog->open();
+            reply("true");
+            return;
+        }
+        if(operation=="pdf") {
+            self->view->page()->printToPdf([reply](const QByteArray &pdf) {
+                reply(QByteArray("\"")+pdf.toBase64()+"\"");
+            });
+            return;
+        }
         if(operation=="navigation") {
             QJsonObject info{{"url",self->view->url().toString()},{"title",self->view->title()},{"can_go_back",self->view->page()->history()->canGoBack()},{"can_go_forward",self->view->page()->history()->canGoForward()},{"loading",self->view->page()->isLoading()}};
             reply(QJsonDocument(info).toJson(QJsonDocument::Compact));return;
@@ -815,6 +885,7 @@ void day_webview_stop(void *w) {
         v->stop();
 }
 void day_webview_force_reload(void *w) {
+    if (restore_html(w)) return;
     if (auto *v = static_cast<DayWebView *>(w)->view)
         v->page()->triggerAction(QWebEnginePage::ReloadAndBypassCache);
 }
@@ -829,6 +900,7 @@ void day_webview_report_state_now(void *w) {
     day_webview_report_state(v, known->second);
 }
 void day_webview_reload(void *w) {
+    if (restore_html(w)) return;
     if (QWebEngineView *v = static_cast<DayWebView *>(w)->view)
         v->reload();
 }
@@ -854,7 +926,7 @@ void day_webview_set_javascript(void *w, bool enabled) {
         return;
     tabs->scripts = enabled;
     tabs->applySettings();
-    tabs->reload();
+    if (!restore_html(w)) tabs->reload();
 }
 
 } // extern "C"
@@ -913,6 +985,7 @@ void day_webview_files_answer(uint64_t, const char *) {}
 void day_webview_files_dismiss(void *) {}
 void day_webview_content(void *, uint64_t, const char *) {}
 void day_webview_run(void *, const char *) {}
+void day_webview_html(void *,const char *,const char *) {}
 void day_webview_load_initial(void *w, const char *url) {
     static_cast<DayWebView *>(w)->load(QString::fromUtf8(url));
 }
