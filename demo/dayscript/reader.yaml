@@ -1,0 +1,89 @@
+# Copyright © The Daybrite Project
+# SPDX-License-Identifier: MPL-2.0
+name: reader
+description: Exercise offline generated articles, media, native search, filtering, messages and a sample session cookie in AppKit.
+flow:
+  - web_eval: { id: webview, script: "document.readyState", text: complete, timeout_secs: 20 }
+  - tap: { id: webview_reader }
+  - web_eval: { id: webview, script: "document.title", text: "The last ferry" }
+  - web_eval: { id: webview, script: "document.getElementById('sound').duration.toString()", text: "4" }
+  - web_eval: { id: webview, script: "document.getElementById('injected').hidden.toString()", text: "false" }
+  - assert_text: { id: webview_address, text: "day://reader" }
+  - screenshot: reader-article
+  - tap: { id: reader_next }
+  - web_eval: { id: webview, script: "document.title", text: "Above the tree line" }
+  - select: { id: reader_mode, index: 2 }
+  - wait_for: { id: reader_apply }
+  - tap: { id: reader_next }
+  - web_eval: { id: webview, script: "document.title", text: "Above the tree line" }
+  - tap: { id: reader_apply }
+  - web_eval: { id: webview, script: "document.title", text: "A garden after rain" }
+  - select: { id: reader_mode, index: 1 }
+  - tap: { id: reader_next }
+  - assert_text: { id: webview_title, key: reader_title_one }
+  - select: { id: reader_mode, index: 0 }
+  - web_eval: { id: webview, script: "document.title", text: "The last ferry" }
+
+  - select: { id: reader_panel, index: 1 }
+  - tap: { id: reader_next_match }
+  - assert_text: { id: reader_result, key: reader_found }
+  - tap: { id: reader_previous_match }
+  - assert_text: { id: reader_result, key: reader_found }
+  - select: { id: reader_panel, index: 2 }
+  - tap: { id: reader_suspend }
+  - assert_text: { id: reader_result, key: reader_suspended }
+  - tap: { id: reader_resume }
+  - assert_text: { id: reader_result, key: reader_resumed }
+  - toggle: { id: reader_hold, value: true }
+  - tap: { id: webview_reload }
+  - web_eval: { id: webview, script: "document.title", text: "The last ferry" }
+  - toggle: { id: reader_hold, value: false }
+
+  # Keep the walkthrough offline. A blocked embed must never create a player.
+  - select: { id: reader_panel, index: 4 }
+  - toggle: { id: reader_allow, value: false }
+  - select: { id: reader_panel, index: 2 }
+  - input: { id: reader_video, text: "https://example.org/invalid" }
+  - tap: { id: reader_embed }
+  - assert_text: { id: reader_result, key: reader_video_invalid }
+  - input: { id: reader_video, text: "https://youtu.be/abCDEF_g-12" }
+  - tap: { id: reader_embed }
+  - web_eval: { id: webview, script: "String(!!document.querySelector('aside:not(.notice)') && !document.querySelector('.player'))", text: "true" }
+  - tap: { id: reader_remove }
+  - web_eval: { id: webview, script: "String(!document.querySelector('aside:not(.notice), .player'))", text: "true" }
+  - select: { id: reader_panel, index: 4 }
+  - toggle: { id: reader_allow, value: true }
+
+  # A local srcdoc frame shares the parent's origin. The frame policy still
+  # rejects it until the user explicitly allows same-origin frames.
+  - web_eval: { id: webview, script: "document.getElementById('send').click(); 'sent'", text: sent }
+  - web_eval: { id: webview, script: "document.getElementById('result').textContent", text: "Received by the app" }
+  - web_eval: { id: webview, script: "document.getElementById('child').contentDocument.getElementById('send').click(); 'sent'", text: sent }
+  - web_eval: { id: webview, script: "document.getElementById('child').contentDocument.getElementById('result').textContent", text: "No verified reply" }
+  - select: { id: reader_messages, index: 1 }
+  - web_eval: { id: webview, script: "document.getElementById('child').contentDocument.getElementById('send').click(); 'sent'", text: sent }
+  - web_eval: { id: webview, script: "document.getElementById('child').contentDocument.getElementById('result').textContent", text: "Received by the app" }
+  - select: { id: reader_messages, index: 2 }
+  - web_eval: { id: webview, script: "document.getElementById('send').click(); 'sent'", text: sent }
+  - web_eval: { id: webview, script: "document.getElementById('result').textContent", text: "No verified reply" }
+  - select: { id: reader_messages, index: 0 }
+
+  - select: { id: reader_panel, index: 3 }
+  - toggle: { id: reader_warm, value: true }
+  - web_eval: { id: webview, script: "getComputedStyle(document.body).backgroundColor", text: "rgb(251, 241, 218)" }
+  - toggle: { id: reader_hide, value: true }
+  - web_eval: { id: webview, script: "getComputedStyle(document.querySelector('.notice')).display", text: none }
+  - screenshot: reader-page
+  - toggle: { id: reader_hide, value: false }
+  - toggle: { id: reader_warm, value: false }
+  - select: { id: reader_panel, index: 5 }
+  - tap: { id: reader_cookie_set }
+  - assert_text: { id: reader_result, key: reader_cookie_yes }
+  - tap: { id: reader_cookie_remove }
+  - assert_text: { id: reader_result, key: reader_cookie_no }
+  - select: { id: reader_panel, index: 6 }
+  - tap: { id: reader_report }
+  - wait_idle: {}
+  - assert_visible: { id: reader_timing }
+  - screenshot: reader-activity
+  - select: { id: reader_panel, index: 0 }

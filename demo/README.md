@@ -7,6 +7,40 @@ Use the Code button to open testing tools with a JavaScript console, app-link ha
 view. The resource view loads relative scripts, CSS imports, an image, a nested document, and
 CSS from a bundled asset directory.
 
+## Try Reader
+
+Choose **Reader** (the book icon on narrow screens) or enter `day://reader`. On macOS,
+**⌥⌘R** opens Reader and **⌘F** opens Find & export. Other pages share the Find & export,
+Playback, Page and Activity panels via **Code → Inspect page**.
+
+| Panel | Try it |
+| --- | --- |
+| Articles | Cycle through three illustrated articles. Compare replacing the HTML in place with starting a fresh view. In Manual load, choose Next article and then Load to apply the queued change. |
+| Find & export | Step through matches for “light” in either direction, save the visible area as a PNG, export the document as a PDF or print it. |
+| Playback | Start the four-second audio loop in the article. Try Suspend and Resume, then enable Keep suspended on reload and reload the page. |
+| Page | Change zoom, request a desktop site or disable page scripts. Try injecting the paper style and hiding the sample notice with a content rule. |
+| Rules | Press Main page and Embedded frame below the article. Switch from Main frame only to Same-origin frames, then Deny all messages. Watch which buttons receive an app reply. |
+| Cookies | Set, check and remove the sample session cookie. Switch profiles in Settings to compare cookie storage. |
+| Activity | Check history or inspect timing, resource transfers and media counts. Scroll to see engine capabilities and recent navigation events with document IDs and elapsed times. |
+
+The articles and synthesized audio work offline. Keep page scripts enabled for audio, messages
+and the page dialog. Try the Next article link in the page to see an app-handled navigation.
+The Source link opens a website. On supported engines you can also inspect a link from its
+context menu or download the audio after confirming.
+
+To test an embedded video, paste a YouTube link or video ID into Playback and choose **Embed**.
+The app generates the enclosing page locally. The player connects to YouTube and playback
+depends on the engine and the video's embedding permissions. Turn off **Allow YouTube frames**
+under Rules before embedding to see the blocked state offline. Choose **Remove** to clear it.
+
+The [AppKit Reader walkthrough](dayscript/reader.yaml) uses the English demo and stays offline.
+It checks the blocked embed, article updates, find, media controls, frame messaging, styling,
+cookies and diagnostics. File dialogs, printing and live video are interactive checks.
+
+```sh
+day launch -t macos-appkit --script dayscript/reader.yaml
+```
+
 ## Run
 
 From this directory:

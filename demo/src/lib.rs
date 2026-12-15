@@ -33,6 +33,7 @@ pub fn window() -> day::WindowOptions {
 enum Source {
     Home,
     Resources,
+    Reader,
     Remote,
     /// Remote-style browsing of pages the app serves itself (`WebView::resources`), the way a
     /// browser's test mode stands in for the network.
@@ -68,9 +69,16 @@ impl Browser {
         self.address.set("day://home".into());
         self.reload.notify();
     }
+    fn reader(self) {
+        self.status.set(String::new());
+        self.address.set(reader::ROUTE.into());
+        self.location.set(reader::ROUTE.into());
+        self.source.set(Source::Reader);
+    }
     fn navigate(self) {
         match normalize_address(&self.address.get_untracked()) {
             Ok(url) if url == "day://home" => self.home(),
+            Ok(url) if url == reader::ROUTE => self.reader(),
             Ok(url) if url == "day://resources" => {
                 self.source.set(Source::Resources);
                 self.location.set(String::new());
@@ -147,7 +155,10 @@ impl Browser {
 }
 fn normalize_address(input: &str) -> Result<String, ()> {
     let input = input.trim();
-    if matches!(input, "day://home" | "day://resources" | "about:blank") {
+    if matches!(
+        input,
+        "day://home" | "day://resources" | reader::ROUTE | "about:blank"
+    ) {
         return Ok(input.into());
     }
     if input.is_empty() || input.chars().any(char::is_whitespace) {
@@ -186,6 +197,7 @@ struct BrowserCommands {
     generation: Signal<u64>,
     tools: Signal<bool>,
     address_focus: Signal<bool>,
+    panel: Signal<Option<reader::Panel>>,
 }
 #[derive(Clone, Copy)]
 struct BrowserTabs {
@@ -364,6 +376,8 @@ macro_rules! tab_widget_id {
         }
     };
 }
+mod reader;
+
 pub fn root() -> impl Piece {
     #[cfg(feature = "servo")]
     if let Err(error) = day_piece_webview_servo::register() {
@@ -504,6 +518,7 @@ fn browser_menus(tabs: BrowserTabs, commands: BrowserCommands) -> Vec<MenuEntry>
         generation,
         tools,
         address_focus,
+        panel,
     } = commands;
     vec![
         sub_menu(
@@ -602,6 +617,21 @@ fn browser_menus(tabs: BrowserTabs, commands: BrowserCommands) -> Vec<MenuEntry>
                     )
                     .action(move || browser.stop.notify()),
                 menu_separator(),
+                menu_item(res::str::reader_open())
+                    .id(day::id!(browser_reader))
+                    .shortcut(Shortcut::primary("r").alt())
+                    .action(move || {
+                        tools.set(false);
+                        browser.reader();
+                        panel.set(Some(reader::Panel::Article));
+                    }),
+                menu_item(res::str::reader_find())
+                    .id(day::id!(browser_find))
+                    .key("f")
+                    .action(move || {
+                        tools.set(false);
+                        panel.set(Some(reader::Panel::Find));
+                    }),
                 menu_item(res::str::test_tools())
                     .id(day::id!(browser_tools))
                     .checked(tools.get())
@@ -628,12 +658,15 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
         .get(&tab_key)
         .cloned()
         .unwrap_or_default();
-    let remote = !initial.is_empty()
+    let remote = initial != reader::ROUTE
+        && !initial.is_empty()
         && !initial.starts_with("day://home")
         && !initial.starts_with("day://resources")
         && !initial.starts_with("day://fixture/");
     let fixture_start = initial.strip_prefix("day://fixture/").map(str::to_owned);
-    let initial_source = if fixture_start.is_some() {
+    let initial_source = if initial == reader::ROUTE {
+        Source::Reader
+    } else if fixture_start.is_some() {
         Source::Fixture
     } else if initial.starts_with("day://resources") {
         Source::Resources
@@ -649,12 +682,16 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
         source: Signal::new(initial_source),
         home_start,
         resource_base: Signal::new(String::new()),
-        location: Signal::new(if remote {
+        location: Signal::new(if remote || initial_source == Source::Reader {
             initial.clone()
         } else {
             String::new()
         }),
-        address: Signal::new(if remote { initial } else { "day://home".into() }),
+        address: Signal::new(if remote || initial_source == Source::Reader {
+            initial
+        } else {
+            "day://home".into()
+        }),
         page: Signal::new(PageState::default()),
         fixture_start: Signal::new(
             fixture_start.unwrap_or_else(|| "https/example.test/index.html".to_owned()),
@@ -698,6 +735,18 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
             day::prefs::set("demo.web.incognito", &value.to_string());
         },
     );
+    let lab = reader::Lab::new(browser, tab_number);
+    let panel = lab.panel;
+    watch(
+        move || browser.source.get(),
+        move |source, _| {
+            lab.reset();
+            panel.set((*source == Source::Reader).then_some(reader::Panel::Article));
+            if *source == Source::Reader {
+                tools.set(false);
+            }
+        },
+    );
     let commands = BrowserCommands {
         renderer,
         browser,
@@ -705,6 +754,7 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
         generation,
         tools,
         address_focus,
+        panel,
     };
     tabs.views.update(|views| {
         views.insert(tab_key.clone(), commands);
@@ -738,7 +788,10 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
     watch(
         move || browser.page.get().url,
         move |url, _| {
-            if !url.is_empty() && *url != browser.location.get_untracked() {
+            if browser.source.get_untracked() != Source::Reader
+                && !url.is_empty()
+                && *url != browser.location.get_untracked()
+            {
                 browser.location.set(url.clone());
             }
         },
@@ -828,6 +881,25 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                         generation.update(|n| *n = n.wrapping_add(1));
                     })
                     .id(tab_widget_id!(tab_number, webview_home, webview_home_tab)),
+                switch(
+                    || day::size_class().is_some_and(|c| c.width == WidthClass::Compact),
+                    move |compact| {
+                        let button = button(res::str::reader_open())
+                            .icon(Symbol::Book)
+                            .compact()
+                            .action(move || {
+                                tools.set(false);
+                                browser.reader();
+                                panel.set(Some(reader::Panel::Article));
+                            });
+                        let button = if *compact { button.icon_only() } else { button };
+                        button.id(tab_widget_id!(
+                            tab_number,
+                            webview_reader,
+                            webview_reader_tab
+                        ))
+                    },
+                ),
                 spacer().grow(Dimension::Width),
                 when(
                     move || private.get(),
@@ -973,8 +1045,10 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                             tab_number,
                             resource_start.get_untracked(),
                             renderer,
+                            lab,
                         );
                     }
+                    Source::Reader => return lab.reader(private, renderer),
                     Source::Remote => web_view(browser.location),
                     Source::Fixture => {
                         let provider = fixture_provider();
@@ -990,7 +1064,8 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                 let Ok(view) = view.renderer(renderer) else {
                     return label(res::str::renderer_unavailable()).any();
                 };
-                let view = view
+                let view = lab
+                    .observe(view)
                     .profile(renderer_profile(renderer, private))
                     .on_new_tab(
                         res::str::open_link_new_tab(),
@@ -1049,6 +1124,18 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
             },
         )
         .grow(Dimension::Both),
+        keyed(
+            move || {
+                (!tools.get() && panel.get().is_some()).then(|| {
+                    (
+                        browser.source.get() == Source::Reader,
+                        renderer.get(),
+                        day::size_class().is_some_and(|c| c.width == WidthClass::Compact),
+                    )
+                })
+            },
+            move |&(reader, engine, compact)| lab.controls(reader, engine, compact),
+        ),
         row((
             label(move || {
                 let title = browser.page.get().title;
@@ -1283,6 +1370,16 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                                 .id(tab_widget_id!(tab_number, fixture_demo, fixture_demo_tab)),
                         ))
                         .spacing(8.0),
+                        button(res::str::reader_inspect())
+                            .action(move || {
+                                tools.set(false);
+                                panel.set(Some(reader::Panel::Activity));
+                            })
+                            .id(tab_widget_id!(
+                                tab_number,
+                                webview_inspect,
+                                webview_inspect_tab
+                            )),
                     ))
                     .spacing(6.0)
                     .align(HAlign::Leading)
@@ -1427,6 +1524,7 @@ fn resource_site(
     tab_number: u64,
     start: String,
     renderer: WebRenderer,
+    lab: reader::Lab,
 ) -> AnyPiece {
     use day_piece_webview::{ResourceProvider, ResourceResponse, web_view_resources};
     // Localize on the UI thread; the provider itself runs on native IO workers.
@@ -1457,29 +1555,30 @@ fn resource_site(
     let Ok(view) = web_view_resources(provider, &start).renderer(renderer) else {
         return label(res::str::renderer_unavailable()).any();
     };
-    view.on_new_tab(
-        res::str::open_link_new_tab(),
-        res::str::open_link_background_tab(),
-        move |request| {
-            tabs.open_profile(
-                canonical_tab_url(browser, &request.url),
-                !request.background,
-                private,
-            );
-        },
-    )
-    .profile(renderer_profile(renderer, private))
-    .url_binding(browser.location)
-    .js(browser.js)
-    .page_state(browser.page)
-    .go(browser.go)
-    .back(browser.back)
-    .forward(browser.forward)
-    .stop(browser.stop)
-    .reload(browser.reload)
-    .force_reload(browser.force_reload)
-    .id(tab_widget_id!(tab_number, webview, webview_tab))
-    .any()
+    lab.observe(view)
+        .on_new_tab(
+            res::str::open_link_new_tab(),
+            res::str::open_link_background_tab(),
+            move |request| {
+                tabs.open_profile(
+                    canonical_tab_url(browser, &request.url),
+                    !request.background,
+                    private,
+                );
+            },
+        )
+        .profile(renderer_profile(renderer, private))
+        .url_binding(browser.location)
+        .js(browser.js)
+        .page_state(browser.page)
+        .go(browser.go)
+        .back(browser.back)
+        .forward(browser.forward)
+        .stop(browser.stop)
+        .reload(browser.reload)
+        .force_reload(browser.force_reload)
+        .id(tab_widget_id!(tab_number, webview, webview_tab))
+        .any()
 }
 
 /// The name of the small text file the app writes into its temporary directory at launch, for
