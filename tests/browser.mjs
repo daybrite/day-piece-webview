@@ -225,3 +225,34 @@ test('a resource worker starting up serves the newest article and respects teard
         assert.equal(frame.src, released ? undefined : 'https://example.test/second');
     }
 });
+
+test('a bundled site loads through Day resources; the newest address wins and others stay synchronous', async () => {
+    const frame = {isConnected: true, getAttribute: name => name === 'data-day-site-root' ? 'assets/data/site/' : null};
+    const prepared = [];
+    const pending = [];
+    const navigate = runInNewContext(`${arm}\nnavigate_browser`, {
+        crypto: {getRandomValues: a => a.fill(123)}, URL, Uint32Array, navigator: {},
+        document: {baseURI: 'https://example.test/app/'},
+        dayHost: {
+            dom: {element: () => frame},
+            resources: {prepareSite: (url, root) => {
+                prepared.push([url, root]);
+                return new Promise(resolve => pending.push(() => resolve(`bundle/${url}`)));
+            }},
+        },
+    });
+    navigate(1, 'assets/data/site/index.html');
+    navigate(1, 'assets/data/site/next.html');
+    assert.equal(frame.src, undefined);
+    assert.deepEqual(prepared, [
+        ['assets/data/site/index.html', 'assets/data/site/'],
+        ['assets/data/site/next.html', 'assets/data/site/'],
+    ]);
+    pending[1]();
+    pending[0]();
+    await new Promise(resolve => setTimeout(resolve));
+    assert.equal(frame.src, 'bundle/assets/data/site/next.html');
+    navigate(1, 'https://example.org/');
+    assert.equal(frame.src, 'https://example.org/');
+    assert.equal(prepared.length, 2);
+});

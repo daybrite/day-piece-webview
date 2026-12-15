@@ -43,10 +43,24 @@ day_bridge::bridge! {
         // A reactive document may change while a new service worker is activating.
         // Hold only the latest address until the worker can serve it.
         const pendingResources = new WeakMap();
+        // An app's bundled site (`assets/data/…`) is served by Day's resource worker, which
+        // Day's own iframe `src` path prepares first. A direct assignment would request a file
+        // the host need not publish. Other addresses keep the synchronous assignment.
+        const latestNavigation = new WeakMap();
         function navigate_browser(id, url) {
             const frame = dayHost.dom.element(id);
-            if (pendingResources.has(frame)) pendingResources.set(frame, url);
-            else frame.src = url;
+            if (pendingResources.has(frame)) { pendingResources.set(frame, url); return; }
+            const request = {};
+            latestNavigation.set(frame, request);
+            const target = new URL(url, document.baseURI);
+            const data = new URL('assets/data/', document.baseURI);
+            if (target.origin !== data.origin || !target.pathname.startsWith(data.pathname)) {
+                frame.src = url;
+                return;
+            }
+            dayHost.resources.prepareSite(url, frame.getAttribute('data-day-site-root')).then(resolved => {
+                if (latestNavigation.get(frame) === request && frame.isConnected) frame.src = resolved;
+            });
         }
         async function attach_resources(id,base,start) {
             const frame=dayHost.dom.element(id);
