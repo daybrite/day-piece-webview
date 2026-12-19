@@ -8,6 +8,7 @@
 //! a localized bundled website, so the cross-platform walkthrough does not require the network.
 
 use day::prelude::*;
+mod channel;
 use day_piece_webview::{
     JsHandle, LinkPolicy, PageState, ResourceProvider, ResourceRequest, ResourceResponse,
     WebRenderer, eval_support, file_chooser_support, inline_support, present_file_chooser, support,
@@ -1030,7 +1031,9 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                 }
                 let view = match source {
                     Source::Home => {
-                        let view = web_view_inline(res::assets::site).url_binding(browser.location);
+                        let view = web_view_inline(res::assets::site)
+                            .channel(channel::home(browser.js))
+                            .url_binding(browser.location);
                         if let Some(path) = home_start.get_untracked() {
                             view.start_page(path)
                         } else {
@@ -1544,7 +1547,13 @@ fn resource_site(
         "styles/main.css" => ResourceResponse::new("text/css",b"@import '../__day_assets/css/style.css';@import './colors.css';body{font:18px system-ui;padding:24px;background:#182236;color:white}img{width:120px;height:120px}iframe{border:0;width:120px;height:120px}".to_vec()),
         "styles/colors.css" => ResourceResponse::new("text/css",b":root{--resource-loaded:yes}body{background-image:url('../images/orb.svg');background-repeat:no-repeat;background-position:right bottom}".to_vec()),
         "images/orb.svg" => ResourceResponse::new("image/svg+xml",br##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><defs><radialGradient id="g" cx="30%" cy="25%"><stop stop-color="#fff"/><stop offset=".4" stop-color="#30dcc5"/><stop offset="1" stop-color="#176caa"/></radialGradient></defs><circle cx="60" cy="60" r="55" fill="url(#g)"/></svg>"##.to_vec()),
-        "scripts/main.js" => ResourceResponse::new("text/javascript",b"document.documentElement.dataset.resourceScript='yes';".to_vec()),
+        // Synthetic lazy resource. Every backend must run this script on both loads.
+        "scripts/main.js" => {
+            const SCRIPT: &[u8] = b"document.documentElement.dataset.resourceScript='yes';";
+            ResourceResponse::ranged("text/javascript", SCRIPT.len(), SCRIPT.len(), |range| {
+                Ok(SCRIPT[range].to_vec())
+            })
+        }
         _=>ResourceResponse::not_found(),
     }
     });

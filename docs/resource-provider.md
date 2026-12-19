@@ -176,7 +176,7 @@ manifest/root; these checks do not authorize arbitrary filesystem access.
 | `headers: Vec<(String, String)>` | Additional valid response headers, subject to backend limitations |
 
 `ResourceResponse::not_found()` returns 404 with an empty body. `ResourceResponse::error(500)`
-returns an empty error response. Supply the complete resource even for HEAD. The dispatcher
+returns an empty error response. When using `new`, supply the complete resource even for HEAD. The dispatcher
 sets its length, strips the HEAD body, and applies a single byte range, including suffix ranges.
 Invalid, multiple, or unsatisfiable ranges return 416. Statuses 204 and 205 have empty bodies.
 
@@ -185,6 +185,30 @@ headers belong to the adapter. Responses use `Cache-Control: no-store` so engine
 retain old provider data. Qt cannot expose arbitrary HTTP status semantics, and custom response
 headers require Qt 6.6+. Do not assume identical `fetch` status or media-seeking behavior across
 engines; see [Platforms](platforms.md#resource-loading).
+
+## Lazy byte ranges
+
+Use `ResourceResponse::ranged(mime, length, limit, read)` for a large immutable snapshot.
+The dispatcher parses the Range header and passes the validated half-open interval to
+`read`. A successful callback returns exactly that many bytes. The dispatcher skips the
+reader on HEAD, unsatisfiable ranges, empty bodies, or a response larger than the limit.
+An oversized response returns 413. Short reads, I/O errors or panics return 500.
+A plain GET reads the entire resource if it fits. Some engines issue a plain GET even when
+the app expects a range, so set the limit deliberately.
+
+```rust
+use day_piece_webview::ResourceResponse;
+
+fn snapshot(length: usize, read: impl Fn(std::ops::Range<usize>)
+    -> std::io::Result<Vec<u8>> + Send + Sync + 'static) -> ResourceResponse {
+    ResourceResponse::ranged("application/octet-stream", length, 1024 * 1024, read)
+}
+```
+
+Keep backing data stable across requests. For shared file handles, use positional reads
+or synchronize seeking and reading. On web-dom use nonblocking in-memory data.
+The new private reader field makes struct literals incompatible. Construct responses
+with `new`, `ranged`, `not_found` or `error`, then modify public fields as needed.
 
 ## URLs
 
@@ -207,7 +231,7 @@ Capture shared bytes or thread-safe archive state. Do not access Day signals, cr
 or format localized messages inside the callback. Native requests may run concurrently. Do not
 panic; normal read failures should become responses.
 
-The API buffers a complete resource, not a stream. `Arc` avoids copying bodies when responses
+The adapter buffers each returned interval. For sequential transfer with acknowledgement, use a [channel stream](channel.md#binary-messages-and-streams). `Arc` avoids copying bodies when responses
 are cloned, but ranges and native/browser transfers may still copy bytes. A large individual
 image or chapter can still consume substantial memory. Bound input sizes and cache usage.
 

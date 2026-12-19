@@ -29,6 +29,11 @@ use day_reactive::{AnyBinding, Binding, Signal, Trigger, bind_seeded, watch};
 use day_spec::Event;
 
 mod browsing;
+mod capabilities;
+pub use capabilities::{ChannelTransport, MessageSource, WebCapabilities};
+mod channel;
+mod channel_script;
+pub use channel::{ChannelError, DocumentAction, DocumentCommand, WebChannel, WebChunk};
 mod controls;
 mod html;
 mod navigation;
@@ -1251,6 +1256,8 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
 /// with [`EvalError::ViewGone`].
 #[derive(Clone, Copy)]
 pub struct JsHandle {
+    channel_generation: Signal<Option<u64>>,
+    channel_binding: Signal<Option<bool>>,
     node: Signal<Option<RNode>>,
     blocked: Signal<bool>,
     renderer: Signal<WebRenderer>,
@@ -1270,6 +1277,8 @@ impl JsHandle {
     #[track_caller]
     pub fn new() -> Self {
         JsHandle {
+            channel_generation: Signal::new(None),
+            channel_binding: Signal::new(None),
             node: Signal::new(None),
             blocked: Signal::new(false),
             renderer: Signal::new(WebRenderer::default()),
@@ -1541,6 +1550,7 @@ pub struct WebView {
     reload: Option<Trigger>,
     force_reload: Option<Trigger>,
     js: Option<JsHandle>,
+    channel: Option<WebChannel>,
     session: Option<WebSession>,
     inline: Option<InlineSite>,
     inline_start: String,
@@ -1593,6 +1603,7 @@ pub fn web_view(url: impl Binding<String>) -> WebView {
         reload: None,
         force_reload: None,
         js: None,
+        channel: None,
         session: None,
         inline: None,
         inline_start: String::new(),
@@ -1805,6 +1816,14 @@ impl WebView {
         self.force_reload = Some(trigger);
         self
     }
+    /// Connect this bundled inline site to a UI-thread application channel.
+    /// Only attach to an entirely trusted bundle. Remote pages, resource providers,
+    /// HTML strings, and alternate renderers do not receive a channel.
+    pub fn channel(mut self, channel: WebChannel) -> Self {
+        self.channel = Some(channel);
+        self
+    }
+
     /// Bind a [`JsHandle`] so `handle.eval(…)` runs in this view (docs/webview-eval.md).
     pub fn js(mut self, handle: JsHandle) -> Self {
         self.js = Some(handle);
@@ -2209,6 +2228,7 @@ impl Piece for WebView {
             reload,
             force_reload,
             js,
+            channel,
             session,
             inline,
             inline_start,
@@ -2289,7 +2309,12 @@ impl Piece for WebView {
         let blocked_sink = on_blocked
             .as_ref()
             .map(|_| Arc::new(content::BlockedSink::default()));
-        let content = PageContent {
+        let channel = channel
+            .filter(|_| inline.is_some() && !blocked_private && renderer == WebRenderer::WebView);
+        if channel.is_some() && browse.renderer_gone.is_none() {
+            browse.renderer_gone = Some(Rc::new(|_| {}));
+        }
+        let mut content = PageContent {
             // A provider's own site and a bundled site are the app's: the filter never sees them.
             // A view that only borrows a provider for some pages filters those like any other.
             requests: request_filter.map(|filter| {
@@ -2307,6 +2332,10 @@ impl Piece for WebView {
             messages: messages.iter().map(|(name, _)| name.clone()).collect(),
             media_handler: on_media.is_some(),
         };
+        if channel.is_some() {
+            content.messages.retain(|name| name != channel::NAME);
+            content.messages.push(channel::NAME.into());
+        }
         let session_id = session.map_or(0, WebSession::id);
         let session_id = if session_id == 0 || profile == WebProfile::default() {
             session_id
@@ -2533,11 +2562,19 @@ impl Piece for WebView {
                 move |desktop: &bool| send(WebPatch::DesktopMode(*desktop)),
             );
         }
+        let js = js.or_else(|| (suspended.is_some() || channel.is_some()).then(JsHandle::new));
+        let channel = channel.filter(|ch| js.is_some_and(|js| ch.bind(js, &initial)));
         if let Some(javascript) = javascript {
+            let active = channel.clone();
             bind_seeded(
                 settings.javascript,
                 move || javascript.get(),
-                move |enabled: &bool| send(WebPatch::JavaScript(*enabled)),
+                move |enabled: &bool| {
+                    if let Some(ch) = &active {
+                        ch.set_enabled(*enabled);
+                    }
+                    send(WebPatch::JavaScript(*enabled));
+                },
             );
         }
         if let Some(rules) = content_rules {
@@ -2552,9 +2589,11 @@ impl Piece for WebView {
             day_reactive::Scope::current().on_cleanup(move || delivery.abort());
         }
 
-        let js = js.or_else(|| suspended.as_ref().map(|_| JsHandle::new()));
         // Bind the eval handle to the realized node so `handle.eval(…)` knows where to send.
         if let Some(js) = js {
+            js.channel_binding
+                .set(channel.as_ref().map(WebChannel::has_menu));
+            js.channel_generation.set(None);
             js.renderer.set(renderer);
             js.blocked.set(blocked_private);
             js.node.set(Some(node));
@@ -2645,8 +2684,16 @@ impl Piece for WebView {
                             }
                         }
                     }
+                } else if *num == channel::WAKE {
+                    if let Some(channel)=&channel {channel.signal();}
                 } else if *num == SCRIPT_MESSAGE {
                     if let Ok(report) = serde_json::from_str::<content::MessageReport>(text) {
+                        if let Some(channel)=&channel && report.message.name==channel::NAME {
+                            // Wake only. Ignore even a well-formed payload from this path.
+                            send(WebPatch::ScriptReply{id:report.id, reply:None});
+                            channel.signal();
+                            return;
+                        }
                         let reply = messages
                             .iter()
                             .find(|(name, _)| *name == report.message.name)
@@ -2680,7 +2727,8 @@ impl Piece for WebView {
                         });
                     });
                 } else if *num == browsing::PAGE_NOTICE {
-                    if observer.enabled() && let Ok(browsing::Notice::RendererGone{crashed}) = serde_json::from_str(text) {
+                    if let Ok(browsing::Notice::RendererGone{crashed}) = serde_json::from_str(text) {
+                        if let Some(channel)=&channel {channel.reset();}
                         observer.emit(NavigationKind::RendererGone(RendererGone{crashed}));
                     }
                     browse.notice(text);
@@ -2721,6 +2769,7 @@ impl Piece for WebView {
                 } else if *num == 0.0 {
                     let Some(loaded) = observer.finish(text) else { return };
                     url.set(loaded);
+                    if let Some(channel)=&channel {channel.loaded();}
                     if let Some(controller)=&media {controller.loaded()}
                     if let Some(callback) = &on_load {
                         callback();

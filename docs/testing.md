@@ -15,6 +15,63 @@ the reusable demo workflow uses the same action. Servo-specific packages are pas
 the action's `packages` input. This repository keeps the Servo environment configuration and
 early SVG library probes, without maintaining another copy of Day's toolkit package lists.
 
+## Application channel validation
+
+The demo workflow runs [channel.yaml](../demo/dayscript/channel.yaml) alongside
+[webview.yaml](../demo/dayscript/webview.yaml). To repeat a target locally, run
+`day launch -t macos-appkit --script dayscript/channel.yaml` in `demo/`, substituting
+the desired target. The walkthrough uses synthetic packets. It reloads the document,
+checks the generation, verifies 98,304 outgoing and 98,305 incoming bytes, issues 16
+concurrent calls, and checks Unicode, cancellation, timeouts, invalid packets, error
+replies, capability fields, menu focus, Escape, selection and coordinates.
+The browser walkthrough checks that a provider page has no application channel and
+runs a lazy script response on first load and reload.
+
+The Rust suite checks dispatch, origin boundaries, stale replies, bounded queues,
+malformed chunks, target validation and interval reads. `node --test tests/*.mjs`
+executes the shipped page code in synthetic documents. Its tests include out-of-order
+replies, replacement, abort, empty wake signals, UTF-8 limits, transfer backpressure,
+and releasing browser ports.
+
+### Local walkthroughs on 2026-12-19
+
+| Environment | Channel | Browser |
+|---|---|---|
+| macOS AppKit, macOS Qt | 9/9 each | 66/66 each |
+| macOS GTK, Linux GTK | 8/8 each | 66/66 each |
+| Linux Qt, Windows WinUI, legacy Windows XAML | 9/9 each | 66/66 each |
+| iOS UIKit 27.2 simulator | 9/9 | 59/59 |
+| Android Material API 36 emulator | 8/8 | 60/60 |
+| Android Material API 24 emulator | 8/8 | — |
+| Harmony ArkUI, OpenHarmony 7.0.0.39 x86_64 emulator | 9/9 | 60/60 |
+| web-dom in Chromium | 9/9 | 55/55 |
+| web-dom in WebKit | 9/9 | — |
+
+The channel and browser scripts contain 12 and 68 steps respectively. The table counts
+applicable steps only. A dash indicates a run omitted from this matrix.
+The [pixel verifier](../scripts/verify-webview-render.py) confirmed the browser paint
+marker on all ten current targets and legacy XAML. On Windows the runner terminates
+the app after the script. The VM helper logged exit code 1 for the terminated app and
+a second cleanup attempt reported a missing process. The script runner exited successfully.
+
+These runs exercise a real engine. The menu tests dispatch
+DOM events programmatically. They do not exercise assistive technologies, native long
+presses or physical touch hardware. They establish no throughput guarantee for
+multi-gigabyte documents.
+
+Version-specific checks live outside the default suite. Run them with the corresponding
+simulator or emulator selected and the experiment path in place of the walkthrough.
+
+* [iOS 18.2](../demo/experiments/ios-before-18-4.yaml) returned Unsupported for the file
+  chooser hook. [iOS 18.4](../demo/experiments/ios-after-18-4.yaml) returned Native.
+  Both passed 3/3 steps. The installed iOS 15.5 and 16.4 runtimes could not boot on this host.
+* [Android API 24 with Chrome 69](../demo/experiments/android-legacy.yaml) passed 9/9.
+  The channel operated with an unverified legacy sender, emulated document-start
+  injection and no renderer-loss notification. API 36 used WebView 133.
+* The OpenHarmony 6.1 emulator intermittently crashed in Mesa on RSRenderThread near
+  reload. OpenHarmony 7.0 passed the walkthrough and three consecutive repeats.
+  See [Harmony testing](harmony-emulator.md) before choosing a local image.
+
 ## Coverage by layer
 
 | Layer | What it verifies | What it does not verify |

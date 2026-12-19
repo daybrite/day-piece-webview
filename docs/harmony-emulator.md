@@ -9,6 +9,12 @@ screenshot-verification gap.
 
 ## Engine setup
 
+Prefer the OpenHarmony 7.0 x86_64 image used by the shared workflow. On 6.1, the
+[channel walkthrough](../demo/dayscript/channel.yaml) reproduced the documented
+`lp_scene_is_resource_referenced` crash in the guest Mesa renderer during page changes.
+A single successful run on 6.1 is insufficient evidence of stability.
+
+
 The shared `daybrite/actions` workflow installs a matching x86_64 ArkWeb runtime, applies the
 Oniro namespace/EGL setup, and reboots before launching the demo. An ARM64-only ArkWeb package
 on an x86_64 image cannot render the page, regardless of whether the Rust app and HAP compile.

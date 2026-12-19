@@ -37,6 +37,9 @@ are not runtime engine probes. In particular, the Qt feature can report support 
 build lacks WebEngine and uses the fallback. Runtime installation, startup, permissions, and
 remote embedding failures still need error handling.
 
+See [runtime inspection](channel.md#runtime-inspection) for OS and engine checks,
+including the active channel transport and per-document probes.
+
 ## Bundled sites
 
 `web_view_inline` opens a generated asset directory using each engine's local-content channel.

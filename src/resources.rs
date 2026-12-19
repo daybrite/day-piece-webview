@@ -16,6 +16,22 @@ pub struct ResourceRequest {
     pub query: Option<String>,
     pub method: String,
 }
+type ReadRange = dyn Fn(std::ops::Range<usize>) -> std::io::Result<Vec<u8>> + Send + Sync;
+#[derive(Clone)]
+struct Reader {
+    length: usize,
+    limit: usize,
+    read: Arc<ReadRange>,
+}
+impl std::fmt::Debug for Reader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reader")
+            .field("length", &self.length)
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
+
 /// An immutable binary response. Cloning shares the body. GET byte ranges and HEAD are handled
 /// by the adapter. Keep responses bounded; this API buffers a resource, never an entire site.
 #[derive(Clone, Debug)]
@@ -24,6 +40,7 @@ pub struct ResourceResponse {
     pub mime: String,
     pub body: Arc<[u8]>,
     pub headers: Vec<(String, String)>,
+    reader: Option<Reader>,
 }
 impl ResourceResponse {
     pub fn new(mime: impl Into<String>, body: impl Into<Arc<[u8]>>) -> Self {
@@ -32,6 +49,25 @@ impl ResourceResponse {
             mime: mime.into(),
             body: body.into(),
             headers: Vec::new(),
+            reader: None,
+        }
+    }
+    /// Read just the requested byte interval, once, after validating Range and HEAD.
+    /// Return exactly the half-open interval. A response larger than `limit` is refused
+    /// with 413 before reading. Use a stable snapshot across calls to the provider.
+    pub fn ranged(
+        mime: impl Into<String>,
+        length: usize,
+        limit: usize,
+        read: impl Fn(std::ops::Range<usize>) -> std::io::Result<Vec<u8>> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            reader: Some(Reader {
+                length,
+                limit,
+                read: Arc::new(read),
+            }),
+            ..Self::new(mime, Vec::new())
         }
     }
     pub fn not_found() -> Self {
@@ -199,16 +235,19 @@ pub(crate) fn respond(id: u64, url: &str, method: &str, range: &str) -> Resource
     if r.status == 204 || r.status == 205 {
         r.body = Arc::from([]);
     }
-    let len = r.body.len();
+    let reader = r.reader.take().filter(|_| r.status == 200);
+    let len = reader.as_ref().map_or(r.body.len(), |source| source.length);
+    let mut interval = 0..len;
     if r.status == 200 {
         r.headers.push(("Accept-Ranges".into(), "bytes".into()));
         if !range.is_empty() && method == "GET" {
             if let Some((a, b)) = byte_range(range, len) {
                 r.status = 206;
-                r.body = Arc::from(&r.body[a..=b]);
+                interval = a..b + 1;
                 r.headers
                     .push(("Content-Range".into(), format!("bytes {a}-{b}/{len}")));
             } else {
+                interval = 0..0;
                 r.status = 416;
                 r.body = Arc::from([]);
                 r.headers
@@ -217,9 +256,24 @@ pub(crate) fn respond(id: u64, url: &str, method: &str, range: &str) -> Resource
         }
     }
     r.headers
-        .push(("Content-Length".into(), r.body.len().to_string()));
+        .push(("Content-Length".into(), interval.len().to_string()));
     if method == "HEAD" {
         r.body = Arc::from([]);
+    } else if !interval.is_empty() {
+        if let Some(source) = reader {
+            if interval.len() > source.limit {
+                return ResourceResponse::error(413);
+            }
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (source.read)(interval.clone())
+            }));
+            match result {
+                Ok(Ok(bytes)) if bytes.len() == interval.len() => r.body = bytes.into(),
+                _ => return ResourceResponse::error(500),
+            }
+        } else if r.status == 206 {
+            r.body = Arc::from(&r.body[interval]);
+        }
     }
     r
 }
@@ -273,7 +327,7 @@ pub(crate) struct WireResponse {
     pub headers: std::ffi::CString,
     pub response: ResourceResponse,
 }
-#[expect(
+#[allow(
     clippy::unnecessary_box_returns,
     reason = "every backend turns the box into a raw pointer for its engine"
 )]
@@ -532,6 +586,38 @@ mod tests {
         }
         let p = ResourceProvider::new(|_| panic!("synthetic provider failure"));
         assert_eq!(respond(p.id(), &p.url("fixture"), "GET", "").status, 500);
+    }
+    #[test]
+    fn lazy_ranges_read_only_the_requested_slice() {
+        let p = ResourceProvider::new(|_| {
+            ResourceResponse::ranged("application/octet-stream", usize::MAX, 4, |interval| {
+                assert_eq!(interval, 3..7);
+                Ok(vec![3, 4, 5, 6])
+            })
+        });
+        let fetch = |method, range| respond(p.id(), &p.url("fixture"), method, range);
+        assert_eq!(fetch("GET", "").status, 413);
+        assert_eq!(fetch("GET", "bytes=1-6").status, 413);
+        assert_eq!(fetch("GET", "bytes=1-0").status, 416);
+        let head = fetch("HEAD", "bytes=1-2");
+        assert!(head.body.is_empty());
+        assert!(
+            head.headers
+                .contains(&("Content-Length".into(), usize::MAX.to_string()))
+        );
+        let slice = fetch("GET", "bytes=3-6");
+        assert_eq!(slice.status, 206);
+        assert_eq!(&*slice.body, &[3, 4, 5, 6]);
+        for bad in [0, 1, 2] {
+            let p = ResourceProvider::new(move |_| {
+                ResourceResponse::ranged("application/octet-stream", 4, 4, move |_| match bad {
+                    0 => panic!("synthetic fixture"),
+                    1 => Err(std::io::ErrorKind::UnexpectedEof.into()),
+                    _ => Ok(vec![1]),
+                })
+            });
+            assert_eq!(respond(p.id(), &p.url("fixture"), "GET", "").status, 500);
+        }
     }
     #[test]
     fn relative_paths_binary_ranges_and_lifetime() {

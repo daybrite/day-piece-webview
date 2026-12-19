@@ -1,0 +1,18 @@
+# Copyright © The Daybrite Project
+# SPDX-License-Identifier: MPL-2.0
+name: android-legacy
+description: Inspect host and WebView-provider fallbacks on Android API 24 with Chrome 69.
+flow:
+  - web_eval: {id: webview, script: "document.readyState", text: "complete", timeout_secs: 30}
+  - web_eval:
+      id: webview
+      script: "console.log(navigator.userAgent, typeof AbortController, typeof dayMessage,typeof dayChannel); 'ready'"
+  - web_eval: {id: webview, script: "typeof window.dayChannel", text: "object", timeout_secs: 10}
+  - web_eval:
+      id: webview
+      script: "dayChannel.request('capabilities').then(c=>window.dayLegacyProbe=c); 'started'"
+  - web_eval: {id: webview, script: "window.dayLegacyProbe && dayLegacyProbe.configured", text: "true", timeout_secs: 12}
+  - web_eval: {id: webview, script: "dayLegacyProbe.gone", text: "Unsupported"}
+  - web_eval: {id: webview, script: "dayLegacyProbe.source", text: "Unverified"}
+  - web_eval: {id: webview, script: "dayLegacyProbe.documentStart", text: "Emulated"}
+  - web_eval: {id: webview, script: "dayLegacyProbe.channel", text: "Emulated"}

@@ -1,0 +1,10 @@
+# Copyright © The Daybrite Project
+# SPDX-License-Identifier: MPL-2.0
+name: ios-before-18-4
+description: Check the iOS file chooser capability before iOS 18.4.
+flow:
+  - web_eval: {id: webview, script: "typeof window.dayChannel", text: "object", timeout_secs: 30}
+  - web_eval:
+      id: webview
+      script: "dayChannel.request('capabilities').then(c=>window.dayChooserProbe=c.chooser); 'started'"
+  - web_eval: {id: webview, script: "window.dayChooserProbe", text: "Unsupported", timeout_secs: 12}

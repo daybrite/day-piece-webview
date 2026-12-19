@@ -64,6 +64,14 @@ fn make(backend: &mut Dom, p: &WebProps, _id: NodeId) -> DomHandle {
         return backend.element("div");
     }
     let h = backend.element("iframe");
+    // A DOM load report re-enters Day synchronously. Install the site boundary
+    // and wake port first so the initial exchange sees the new document.
+    if p.resources.is_none() && !p.inline_root.is_empty() {
+        if p.content.messages.iter().any(|name|name==channel::NAME) {
+            backend.set_attr(&h, "data-day-channel", "true");
+        }
+        super::browser::attach(h.0 as i32, &format!("assets/data/{}/", p.inline_root));
+    }
     super::browser::observe_load(h.0 as i32);
     if !p.context_menu.is_empty() {
         super::browser::menu(h.0 as i32, &p.context_menu, p.tabs.as_ref());
@@ -101,7 +109,7 @@ fn make(backend: &mut Dom, p: &WebProps, _id: NodeId) -> DomHandle {
                 &base
             },
         );
-        super::browser::attach(h.0 as i32, &base);
+
         load(&h, &format!("{base}{}", p.inline_start));
     } else if !p.url.is_empty() {
         load(&h, &p.url);

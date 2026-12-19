@@ -244,3 +244,5 @@ reader_download_confirm = Save the four-second audio sample to Downloads?
 reader_download_done = Audio saved to Downloads.
 reader_download_failed = The audio could not be saved.
 reader_js_note = Turn on page scripts under Page to use audio and message examples.
+
+select_status = Select status text

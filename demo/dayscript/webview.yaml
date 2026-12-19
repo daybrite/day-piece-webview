@@ -102,6 +102,8 @@ flow:
       script: "document.documentElement.dataset.resourceScript"
       text: "yes"
       timeout_secs: 30
+  # Switching from the bundled home page must retire its application channel.
+  - web_eval: { id: webview, script: "typeof window.dayChannel", text: "undefined" }
   # HTML must be parsed, and declared legacy encodings must decode the original bytes.
   - web_eval:
       id: webview

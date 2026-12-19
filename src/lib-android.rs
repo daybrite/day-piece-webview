@@ -20,6 +20,8 @@ use day_toolkit_material::{AHandle, Material, java, string_of};
 day_toolkit_material::java_class! {
     DayWebView => dev.daybrite.day.piece.webview.DayWebView,
     methods {
+        static fn supportsMessageListener() -> jboolean,
+        static fn supportsRendererGone() -> jboolean,
         static fn supportsProfiles() -> jboolean,
         static fn supportsDataClearing() -> jboolean,
         static fn makeWebView(id: jlong, url: JString, inline_prefix: JString, provider: jlong,
@@ -150,6 +152,8 @@ pub(crate) fn document_start_scripts() -> bool {
 /// One of `DayWebView`'s capability probes (`supportsProfiles`, `supportsDataClearing`).
 pub(crate) fn capability(method: &str) -> day_spec::Support {
     let supported = java(|env| match method {
+        "supportsMessageListener" => DayWebView::supportsMessageListener(env),
+        "supportsRendererGone" => DayWebView::supportsRendererGone(env),
         "supportsProfiles" => DayWebView::supportsProfiles(env),
         _ => DayWebView::supportsDataClearing(env),
     })

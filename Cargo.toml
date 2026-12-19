@@ -52,6 +52,9 @@ assets = ["web"]
 day-localization-ui = "0.*"
 
 [dependencies]
+base64 = "0.22"
+futures-channel = "0.3"
+futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 psl = "2.1"
 day-async = "0.*"

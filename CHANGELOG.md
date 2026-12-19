@@ -7,6 +7,12 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 ## Unreleased
 
+- Added [application channels](docs/channel.md) with asynchronous JSON requests,
+  bounded byte streams, targeted document commands and runtime capability queries.
+- Added [lazy range responses](docs/resource-provider.md#lazy-byte-ranges).
+  Construct `ResourceResponse` with its constructors. A new private field prevents
+  external struct literals.
+
 - Added generated HTML with an HTTP(S) base, shared article buffers, reactive
   updates, and a reader mode that discards the previous document's history.
   Check `html_support()` for native and emulated loading. Renderer integrations

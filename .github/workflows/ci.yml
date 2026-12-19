@@ -429,7 +429,7 @@ jobs:
       target-packages: |
         windows-winui: webview2-runtime
       day-deps: ${{ inputs.day-main && 'main' || 'auto' }}
-      scripts: dayscript/webview.yaml
+      scripts: dayscript/webview.yaml dayscript/channel.yaml
       script-setup: |
         if [[ "$DAY_SCRIPT_TARGET" == android-material ]]; then
           # The normal Day stream omits activity/configuration events. Preserve those on

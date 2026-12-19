@@ -15,6 +15,11 @@ and history as the engine reports them, evaluate JavaScript, capture page snapsh
 browser profiles, and serve bundled or app-owned resources. Browser builds
 use iframes and remain subject to same-origin and embedding restrictions.
 
+For bundled application pages, see [application channels and runtime capabilities](docs/channel.md).
+Use typed requests, acknowledged byte streams, targeted document commands and live engine
+probes. [Lazy byte ranges](docs/resource-provider.md#lazy-byte-ranges) let a provider read
+only the requested part of a large resource.
+
 ## Use
 
 Add `day-piece-webview = "0.*"` to your app’s `[dependencies]`.

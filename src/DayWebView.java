@@ -205,6 +205,13 @@ public final class DayWebView {
         String[] scripts = PAGE_START_SCRIPTS.get(web);
         if (scripts != null) for (String script : scripts) web.evaluateJavascript(script, null);
     }
+    public static boolean supportsMessageListener() {
+        return WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER);
+    }
+    public static boolean supportsRendererGone() {
+        return android.os.Build.VERSION.SDK_INT >= 26;
+    }
+
     /** Whether document-start scripts run natively (user_script_support). */
     public static boolean supportsDocumentStartScripts() {
         return WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
@@ -1105,7 +1112,7 @@ public final class DayWebView {
         try { org.json.JSONObject request=new org.json.JSONObject(); request.put("url",url); request.put("background",background); DayBridge.nativeOnEvent(id,12,-4.0,request.toString()); }
         catch(org.json.JSONException ignored) {}
     }
-    private static final String TAB_MODIFIERS="(() => {if(window.__dayTabModifiers)return;window.__dayTabModifiers=true;const click=e=>{const a=e.composedPath().find(n=>n?.tagName==='A'&&n.href);if(!a||!(e.metaKey||e.ctrlKey||e.button===1))return;e.preventDefault();e.stopImmediatePropagation();location.href='day-tab://open?url='+encodeURIComponent(a.href)+'&background='+(e.shiftKey?'0':'1');};addEventListener('click',click,true);addEventListener('auxclick',click,true);})();";
+    private static final String TAB_MODIFIERS="(() => {if(window.__dayTabModifiers)return;window.__dayTabModifiers=true;const click=e=>{const a=e.composedPath().find(n=>n&&n.tagName==='A'&&n.href);if(!a||!(e.metaKey||e.ctrlKey||e.button===1))return;e.preventDefault();e.stopImmediatePropagation();location.href='day-tab://open?url='+encodeURIComponent(a.href)+'&background='+(e.shiftKey?'0':'1');};addEventListener('click',click,true);addEventListener('auxclick',click,true);})();";
     public static void configureTabs(View view,String foreground,String background) {
         if(!(view instanceof WebView)) return;
         WebView web=(WebView)view;

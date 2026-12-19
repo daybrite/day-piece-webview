@@ -484,7 +484,8 @@ pub(crate) fn cancel_download(id: u64) {
 /// from iOS 18.4, where `WKOpenPanelParameters` arrived with the delegate method.
 #[cfg(target_os = "ios")]
 pub(crate) fn open_panel_available() -> bool {
-    objc2::runtime::AnyClass::get(c"WKOpenPanelParameters").is_some()
+    objc2::available!(ios = 18.4)
+        && objc2::runtime::AnyClass::get(c"WKOpenPanelParameters").is_some()
 }
 
 /// Whether this system has `WKDownload` (iOS 14.5, macOS 11.3).

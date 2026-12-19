@@ -15,6 +15,9 @@ The examples below belong in a Day app with `day::resources!()`. Names such as
 directories. Define the strings in each supported locale. Do not replace them with hardcoded
 UI text or string-based resource lookups.
 
+For a trusted application page, [connect a WebChannel](channel.md) to exchange data,
+offer document commands and inspect live capabilities with `JsHandle::capabilities()`.
+
 ## A browser with navigation controls
 
 ```rust
@@ -43,7 +46,7 @@ fn browser() -> impl Piece {
 
 The initial URL loads when the view is created. Editing the signal alone does not navigate;
 notify the `go` trigger to load its current value. Native navigation updates the signal with
-the reported URL. web-dom does not report iframe URL changes.
+the reported URL. On web-dom, load reports can expose the current URL for same-origin frames.
 
 | Modifier | On trigger notification |
 |---|---|

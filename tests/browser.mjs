@@ -256,3 +256,45 @@ test('a bundled site loads through Day resources; the newest address wins and ot
     assert.equal(frame.src, 'https://example.org/');
     assert.equal(prepared.length, 2);
 });
+
+test('only the current bundled frame can wake its host and receive channel evaluations', () => {
+    const frame = new EventTarget(), events = [], hooks = [], ports = [];
+    frame.dataset = {dayChannel:'true'};
+    frame.contentDocument = new EventTarget();
+    frame.contentWindow = {location:{href:'https://app.test/site/index.html'},eval:()=> 'delivered'};
+    class Pair {
+        constructor() {
+            this.port1 = {close(){}};
+            this.port2 = {close(){},postMessage:()=>this.port1.onmessage()};
+            ports.push(this);
+        }
+    }
+    const api = runInNewContext(arm+'\n({attach_browser,eval_browser})', {
+        URL,MessageChannel:Pair,crypto:{getRandomValues:a=>a.fill(123)},navigator:{},
+        document:{baseURI:'https://app.test/'},dayHost:{
+            resources:{siteUrl:base=>base},dom:{
+                element:()=>frame,emit:(...event)=>events.push(event),onRelease:(_,hook)=>hooks.push(hook)
+            }
+        }
+    });
+    api.attach_browser(7,'site/');
+    frame.dispatchEvent(new Event('load'));
+    const wake=frame.contentWindow.__dayChannelWake;
+    wake();
+    assert.deepEqual(events.pop(),[7,-14,'']);
+    api.eval_browser(7,5,'/*day-channel*/0');
+    assert.deepEqual(events.pop(),[7,5,'delivered']);
+    frame.contentWindow.location.href='https://app.test/site-elsewhere/';
+    api.eval_browser(7,6,'/*day-channel*/1');
+    assert.match(events.pop()[2],/Disconnected/);
+    frame.dispatchEvent(new Event('load'));
+    wake();
+    assert.equal(ports.length,1);
+    assert.equal(events.length,0);
+    frame.contentWindow.location.href='https://app.test/site/next.html';
+    frame.dispatchEvent(new Event('load'));
+    assert.equal(ports.length,2);
+    hooks.forEach(hook=>hook());
+    frame.contentWindow.__dayChannelWake();
+    assert.equal(events.length,0);
+});

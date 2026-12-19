@@ -1,0 +1,97 @@
+# Copyright © The Daybrite Project
+# SPDX-License-Identifier: MPL-2.0
+name: channel
+description: Check the bundled application channel, runtime probes, byte transport and document menu.
+flow:
+  - web_eval:
+      id: webview
+      script: "typeof window.dayChannel"
+      text: "object"
+      timeout_secs: 35
+  - web_eval:
+      id: webview
+      script: "location.hash = 'channel-test'; location.reload(); 'reload'"
+  - web_eval:
+      id: webview
+      script: "window.dayDemoReceived === true && window.dayChannel.generation > 1"
+      text: "true"
+      timeout_secs: 30
+  - web_eval:
+      id: webview
+      script: |
+        (async () => {
+          const ch = window.dayChannel;
+          const c = await ch.request('capabilities', null);
+          if (!c.configured || c.generation !== ch.generation || [c.channel,c.stream,c.binary,c.menu].some(v=>v!=='Emulated'))
+            throw Error(JSON.stringify(c));
+          window.dayDemoCapabilities = c;
+          const fixture = {separator:'\u001f',unicode:'🌅',quoted:'"\\',n:42};
+          const replies = await Promise.all(Array.from({length:16},(_,i)=>ch.request('echo',[i,fixture])));
+          if (!replies.every(([index,v],i)=>i===index && v.unicode===fixture.unicode && v.separator===fixture.separator && v.quoted===fixture.quoted))
+            throw Error('Echo');
+          const error = p => p.then(()=>'',e=>e.message);
+          if (await error(ch.request('missing'))!=='Unhandled') throw Error('Remote');
+          if (await error(ch.request('echo','x'.repeat(65536)))!=='TooLarge') throw Error('Size');
+          if (await error(ch.request('pending',null,{timeout:100}))!=='Timeout') throw Error('Timeout');
+          const controller = new AbortController();
+          const cancelled = ch.request('pending',null,{signal:controller.signal});
+          controller.abort();
+          if (await error(cancelled)!=='Cancelled') throw Error('Abort');
+          if (await error(ch.request('$menu',{id:'select',target:'wrong',x:0,y:0,selection:'',truncated:false}))!=='Invalid') throw Error('Target');
+          if (await error(ch.request('$bytes',{method:'pattern',stream:1,offset:0,end:false,data:'!'}))!=='Invalid') throw Error('Encoding');
+          await ch.sendBytes('pattern',Uint8Array.from({length:98305},(_,i)=>i&255));
+          if (await ch.request('count')!==98305) throw Error('Stream');
+          window.dayDemoCheck='ok';
+        })().catch(e=>window.dayDemoCheck=String(e)); 'started'
+  - web_eval:
+      id: webview
+      script: "window.dayDemoCheck"
+      text: "ok"
+      timeout_secs: 30
+  - web_eval:
+      id: webview
+      script: |
+        (() => {
+          const el=document.getElementById('script-status');
+          const fire=()=>el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:15,clientY:21}));
+          fire();
+          const first = document.querySelector('[role=menuitem]');
+          if (!first || !first.textContent || first!==document.activeElement) return false;
+          first.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+          if (document.querySelector('[role=menu]')) return false;
+          fire();
+          document.querySelector('[role=menuitem]').click();
+          return true;
+        })()
+      text: "true"
+  - web_eval:
+      id: webview
+      script: "JSON.stringify(window.dayDemoPoint)==='[15,21]' && String(getSelection())===document.getElementById('script-status').textContent"
+      text: "true"
+      timeout_secs: 10
+
+  - web_eval:
+      id: webview
+      script: "window.dayDemoCapabilities.transport"
+      text: "Some(BrowserMessagePort)"
+      only_on: [dom]
+  - web_eval:
+      id: webview
+      script: "window.dayDemoCapabilities.transport"
+      text: "Some(ScriptMessage)"
+      only_on: [appkit, gtk, uikit, xaml, qt, material, arkui]
+  - web_eval:
+      id: webview
+      script: "window.dayDemoCapabilities.source"
+      text: "Unverified"
+      only_on: [qt, arkui]
+  - web_eval:
+      id: webview
+      script: "window.dayDemoCapabilities.source"
+      text: "MainFrameAndOrigin"
+      only_on: [appkit, uikit, xaml]
+  - web_eval:
+      id: webview
+      script: "window.dayDemoCapabilities.source"
+      text: "Unavailable"
+      only_on: [dom]

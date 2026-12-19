@@ -85,11 +85,16 @@ day_bridge::bridge! {
                 if(pendingResources.has(frame))dayHost.dom.emit(id,-2,String(error));
             }finally{pendingResources.delete(frame);}
         }
+        const channelSites = new WeakMap();
         function eval_browser(id, req, script) {
             let reply;
             try {
                 const frame = dayHost.dom.element(id);
                 if (!frame?.contentDocument) throw new Error('Frame is unavailable or cross-origin');
+                if (script.startsWith('/*day-channel*/')) {
+                    const site = channelSites.get(frame);
+                    if (!site || !frame.contentWindow.location.href.startsWith(site)) throw Error('Disconnected');
+                }
                 reply = frame.contentWindow.eval(script);
                 if (typeof reply !== 'string') throw new Error('Non-string evaluation reply');
             } catch (error) {
@@ -259,6 +264,7 @@ day_bridge::bridge! {
         }
         function attach_browser(id, base) {
             const frame = dayHost.dom.element(id);
+            let ports;
             let current = null;
             function clicked(event) {
                 const anchor = event.target?.closest?.('a[href]');
@@ -273,6 +279,8 @@ day_bridge::bridge! {
                 dayHost.dom.emit(id, -1, url.href);
             }
             function detachDocument() {
+                channelSites.delete(frame);
+                if (ports) { ports.port1.close(); ports.port2.close(); ports = null; }
                 current?.removeEventListener('click', clicked, { capture: true });
                 current = null;
             }
@@ -280,6 +288,17 @@ day_bridge::bridge! {
                 detachDocument();
                 try { current = frame.contentDocument; } catch { return; }
                 current?.addEventListener('click', clicked, { capture: true });
+                if (current && frame.dataset?.dayChannel === 'true' && typeof MessageChannel === 'function') {
+                    const site = new URL(dayHost.resources.siteUrl(base), document.baseURI).href;
+                    if (!frame.contentWindow.location.href.startsWith(site)) return;
+                    channelSites.set(frame, site);
+                    const pair = new MessageChannel();
+                    ports = pair;
+                    pair.port1.onmessage = () => {
+                        if (ports === pair) dayHost.dom.emit(id, -14, '');
+                    };
+                    frame.contentWindow.__dayChannelWake = () => pair.port2.postMessage(null);
+                }
             }
             frame.addEventListener('load', loaded);
             dayHost.dom.onRelease(id, () => {

@@ -680,6 +680,13 @@ pub fn cancel_download(id: u64) {
 
 /// Whether [`crate::WebView::on_download`] is ever asked on this backend.
 pub fn download_support() -> day_spec::Support {
+    #[cfg(any(
+        all(target_os = "macos", any(feature = "appkit", feature = "gtk")),
+        all(target_os = "ios", feature = "uikit")
+    ))]
+    if !crate::browsing_apple::downloads_available() {
+        return day_spec::Support::Unsupported;
+    }
     if cfg!(any(
         all(feature = "uikit", target_os = "ios"),
         all(

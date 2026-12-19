@@ -11,3 +11,27 @@ window.dayDemoLocalize = function(text) {
   document.documentElement.dataset.localized = 'yes';
 };
 document.documentElement.dataset.bundledScript = 'yes';
+
+window.dayDemoSelect = (x, y) => {
+  const node = document.getElementById('script-status');
+  if (!node) return;
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  window.dayDemoPoint = [x, y];
+};
+
+// Synthetic test endpoint. A DayScript run opts in before reloading the page.
+window.addEventListener('daychannelready', ({detail: channel}) => {
+  let count = 0;
+  channel.onrequest = (method, value) => {
+    if (method === 'fixture') return location.hash === '#channel-test';
+    if (method === 'complete') window.dayDemoReceived = value && count === 98304;
+  };
+  channel.onbytes = (method, bytes, info) => {
+    if (method !== 'pattern' || info.offset !== count) throw Error('Offset');
+    for (const byte of bytes) if (byte !== (count++ & 255)) throw Error('Pattern');
+  };
+});

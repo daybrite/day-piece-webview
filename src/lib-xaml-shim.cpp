@@ -1712,6 +1712,41 @@ void day_webview_xaml_eval(void *handle, uint64_t req, const char *script) {
             const auto request=JSON::JsonObject::Parse(hs(script+13));
             const auto operation=to_utf8(request.GetNamedString(L"operation"));
             wrl::ComPtr<ICoreWebView2_2> web2;
+            if (operation == "capabilities") {
+                // Query the live COM objects. The SDK may be newer than the installed Runtime.
+                JSON::JsonObject caps;
+                auto set = [&](const wchar_t *key, bool value) {
+                    caps.SetNamedValue(key, JSON::JsonValue::CreateBooleanValue(value));
+                };
+                wrl::ComPtr<ICoreWebView2Environment> env;
+                if (SUCCEEDED(c->webview.As(&web2))) web2->get_Environment(&env);
+                wrl::ComPtr<ICoreWebView2_3> mapping;
+                wrl::ComPtr<ICoreWebView2_11> menus;
+                wrl::ComPtr<ICoreWebView2Environment9> menuFactory;
+                wrl::ComPtr<ICoreWebView2Environment10> profiles;
+                wrl::ComPtr<ICoreWebView2_13> storage;
+                wrl::ComPtr<ICoreWebView2Profile> profile;
+                wrl::ComPtr<ICoreWebView2Profile2> clear;
+                wrl::ComPtr<ICoreWebView2_16> print;
+                wrl::ComPtr<ICoreWebView2_22> filters;
+                wrl::ComPtr<ICoreWebView2_28> searchable;
+                wrl::ComPtr<ICoreWebView2Find> find;
+                wrl::ComPtr<ICoreWebView2Environment15> factory;
+                set(L"inline", SUCCEEDED(c->webview.As(&mapping)));
+                set(L"menus", env && SUCCEEDED(env.As(&menuFactory)) && SUCCEEDED(c->webview.As(&menus)));
+                set(L"profiles", env && SUCCEEDED(env.As(&profiles)));
+                set(L"clear", SUCCEEDED(c->webview.As(&storage)) &&
+                    SUCCEEDED(storage->get_Profile(&profile)) && profile && SUCCEEDED(profile.As(&clear)));
+                set(L"print", SUCCEEDED(c->webview.As(&print)));
+                set(L"resources", env && SUCCEEDED(c->webview.As(&filters)));
+                set(L"find", env && SUCCEEDED(env.As(&factory)) && SUCCEEDED(c->webview.As(&searchable)) &&
+                    SUCCEEDED(searchable->get_Find(&find)) && find);
+                wrl::ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> receiver;
+                set(L"files", c->files_receiver || (!c->takes_files &&
+                    SUCCEEDED(c->webview->GetDevToolsProtocolEventReceiver(L"Page.fileChooserOpened", &receiver)) && receiver));
+                eval_reply(id, req, std::string("1\x1f") + to_utf8(caps.Stringify()));
+                return;
+            }
             if (operation == "find") {
                 wrl::ComPtr<ICoreWebView2_28> searchable;
                 wrl::ComPtr<ICoreWebView2Find> find;
