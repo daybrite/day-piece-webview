@@ -1225,30 +1225,12 @@ fn decode_page_state(text: &str) -> Option<PageState> {
     })
 }
 
-/// Decode standard base64 (with or without padding; whitespace ignored), as every engine's
-/// snapshot reply encodes its PNG. `None` on any other character.
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for c in text.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' | b'\r' | b'\n' | b' ' => continue,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
+/// Snapshot and PDF replies also accept the URL-safe alphabet.
+fn decode_engine_bytes(text: &str) -> Option<Vec<u8>> {
+    if text.contains(['-', '_']) {
+        return day_process::base64::decode(&text.replace('-', "+").replace('_', "/"));
     }
-    Some(out)
+    day_process::base64::decode(text)
 }
 
 /// A handle for running JavaScript in a web view. `Copy`, like `Trigger`, so it can be captured by
@@ -1320,7 +1302,7 @@ impl JsHandle {
             })?;
         let encoded: String =
             serde_json::from_str(&reply).map_err(|_| EvalError::Engine(reply.clone()))?;
-        base64_decode(&encoded).ok_or(EvalError::Engine(reply))
+        decode_engine_bytes(&encoded).ok_or(EvalError::Engine(reply))
     }
     /// Read URL, title, loading status and actual native history availability.
     /// Emulated iframe hosts return Unsupported rather than guessing browser history.
@@ -3300,11 +3282,15 @@ mod tests {
 
     #[test]
     fn snapshot_replies_decode_base64() {
-        assert_eq!(base64_decode("iVBORw0KGgo=").unwrap(), b"\x89PNG\r\n\x1a\n");
-        assert_eq!(base64_decode("aGVsbG8").unwrap(), b"hello");
-        assert_eq!(base64_decode("aGVs\nbG8=").unwrap(), b"hello");
-        assert_eq!(base64_decode(""), Some(Vec::new()));
-        assert_eq!(base64_decode("a*b"), None);
+        assert_eq!(
+            decode_engine_bytes("iVBORw0KGgo=").unwrap(),
+            b"\x89PNG\r\n\x1a\n"
+        );
+        assert_eq!(decode_engine_bytes("aGVsbG8").unwrap(), b"hello");
+        assert_eq!(decode_engine_bytes("aGVs\nbG8=").unwrap(), b"hello");
+        assert_eq!(decode_engine_bytes("-_8").unwrap(), [0xfb, 0xff]);
+        assert_eq!(decode_engine_bytes(""), Some(Vec::new()));
+        assert_eq!(decode_engine_bytes("a*b"), None);
     }
 
     #[test]

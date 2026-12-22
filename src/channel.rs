@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Ordered, bounded exchanges with the active application document.
 use super::*;
-use base64::{Engine, engine::general_purpose::STANDARD};
+use day_process::base64;
 use futures_channel::oneshot;
 use futures_util::future::{Either, select};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -127,10 +127,12 @@ fn unpack(value: Value) -> Result<WebChunk, String> {
         data: String,
     }
     let block: Block = serde_json::from_value(value).map_err(|_| "Invalid")?;
-    let bytes = STANDARD.decode(block.data).map_err(|_| "Invalid")?;
+    let bytes = base64::decode(&block.data).ok_or("Invalid")?;
     if bytes.len() > CHUNK
         || block.end != bytes.is_empty()
         || block.offset.checked_add(bytes.len() as u64).is_none()
+        // The channel requires canonical btoa output, including padding and zero trailing bits.
+        || base64::encode(&bytes) != block.data
     {
         return Err("Invalid".into());
     }
@@ -293,7 +295,7 @@ impl WebChannel {
                 }
                 let payload = json!({
                     "method":method,"stream":stream,"offset":offset,
-                    "end":false,"data":STANDARD.encode(bytes)
+                    "end":false,"data":base64::encode(bytes)
                 });
                 self.send("$bytes", payload).await?;
                 offset += bytes.len() as u64;
@@ -722,10 +724,14 @@ mod tests {
     fn malformed_or_oversized_chunks_never_reach_app_code() {
         for (data, end, offset) in [
             ("=".to_string(), false, 0),
+            ("AQ".into(), false, 0),
+            ("A Q==".into(), false, 0),
+            ("AR==".into(), false, 0),
+            ("AP9=".into(), false, 0),
             (String::new(), false, 0),
             ("AQ==".into(), true, 0),
             ("AQ==".into(), false, u64::MAX),
-            (STANDARD.encode(vec![0; CHUNK + 1]), false, 0),
+            (base64::encode(&vec![0; CHUNK + 1]), false, 0),
         ] {
             assert!(
                 unpack(

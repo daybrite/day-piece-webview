@@ -949,7 +949,7 @@ fn update(_backend: &mut Gtk, h: &gtk4::Widget, patch: &WebPatch) {
                             let texture = rx.await.map_err(|_| "snapshot cancelled")??;
                             let png = snapshot_png(&texture, width);
                             return Ok(serde_json::Value::String(
-                                gtk4::glib::base64_encode(&png).to_string(),
+                                day_process::base64::encode(&png),
                             )
                             .to_string());
                         }

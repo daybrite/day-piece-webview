@@ -208,7 +208,7 @@ impl JsHandle {
             .await?;
         serde_json::from_str::<String>(&reply)
             .ok()
-            .and_then(|s| super::base64_decode(&s))
+            .and_then(|s| super::decode_engine_bytes(&s))
             .filter(|bytes| bytes.starts_with(b"%PDF-"))
             .ok_or_else(|| EvalError::Engine("Invalid PDF response".into()))
     }
