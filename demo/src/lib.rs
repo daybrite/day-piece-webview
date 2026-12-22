@@ -439,7 +439,7 @@ fn tab_controls(tabs: BrowserTabs, tab_number: u64) -> impl Piece {
         // What a link's "Open in Background Tab" does, for scripts: the tab's page is built
         // while hidden and must load all the same.
         button(res::str::open_link_background_tab())
-            .icon(Symbol::Add)
+            .icon(crate::res::vectors::plus.symbol())
             .icon_only()
             .compact()
             .action(move || {
@@ -454,35 +454,35 @@ fn tab_controls(tabs: BrowserTabs, tab_number: u64) -> impl Piece {
             ))
             .width(40.0),
         button(res::str::new_tab())
-            .icon(Symbol::Add)
+            .icon(crate::res::vectors::plus.symbol())
             .icon_only()
             .compact()
             .action(move || tabs.open(String::new(), true))
             .id(tab_widget_id!(tab_number, tab_new, tab_new_tab))
             .width(40.0),
         button(res::str::close_tab())
-            .icon(Symbol::Close)
+            .icon(crate::res::vectors::xmark.symbol())
             .icon_only()
             .compact()
             .action(move || tabs.close_selected())
             .id(tab_widget_id!(tab_number, tab_close, tab_close_tab))
             .width(40.0),
         button(res::str::previous_tab())
-            .icon(Symbol::Back)
+            .icon(crate::res::vectors::chevron_backward.symbol())
             .icon_only()
             .compact()
             .action(move || tabs.tabs.select_next(true))
             .id(tab_widget_id!(tab_number, tab_previous, tab_previous_tab))
             .width(40.0),
         button(res::str::next_tab())
-            .icon(Symbol::Forward)
+            .icon(crate::res::vectors::chevron_forward.symbol())
             .icon_only()
             .compact()
             .action(move || tabs.tabs.select_next(false))
             .id(tab_widget_id!(tab_number, tab_next, tab_next_tab))
             .width(40.0),
         button(res::str::move_tab_before())
-            .icon(Symbol::Back)
+            .icon(crate::res::vectors::chevron_backward.symbol())
             .icon_only()
             .compact()
             .action(move || tabs.move_selected(false))
@@ -493,7 +493,7 @@ fn tab_controls(tabs: BrowserTabs, tab_number: u64) -> impl Piece {
             ))
             .width(40.0),
         button(res::str::move_tab_after())
-            .icon(Symbol::Forward)
+            .icon(crate::res::vectors::chevron_forward.symbol())
             .icon_only()
             .compact()
             .action(move || tabs.move_selected(true))
@@ -833,14 +833,14 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
         column((
             row((
                 button(res::str::back())
-                    .icon(Symbol::Back)
+                    .icon(crate::res::vectors::chevron_backward.symbol())
                     .icon_only()
                     .compact()
                     .enabled(move || support() == Support::Native && browser.page.get().can_go_back)
                     .action(move || browser.back.notify())
                     .id(tab_widget_id!(tab_number, webview_back, webview_back_tab)),
                 button(res::str::forward())
-                    .icon(Symbol::Forward)
+                    .icon(crate::res::vectors::chevron_forward.symbol())
                     .icon_only()
                     .compact()
                     .enabled(move || {
@@ -853,7 +853,7 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                         webview_forward_tab
                     )),
                 button(res::str::reload())
-                    .icon(Symbol::Refresh)
+                    .icon(crate::res::vectors::arrow_clockwise.symbol())
                     .icon_only()
                     .compact()
                     .action(move || browser.reload.notify())
@@ -863,7 +863,7 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                         webview_reload_tab
                     )),
                 button(res::str::stop())
-                    .icon(Symbol::Stop)
+                    .icon(crate::res::vectors::stop_fill.symbol())
                     .icon_only()
                     .compact()
                     .enabled(move || {
@@ -874,7 +874,7 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                     .action(move || browser.stop.notify())
                     .id(tab_widget_id!(tab_number, webview_stop, webview_stop_tab)),
                 button(res::str::home())
-                    .icon(Symbol::Home)
+                    .icon(crate::res::vectors::house.symbol())
                     .icon_only()
                     .compact()
                     .action(move || {
@@ -886,7 +886,7 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                     || day::size_class().is_some_and(|c| c.width == WidthClass::Compact),
                     move |compact| {
                         let button = button(res::str::reader_open())
-                            .icon(Symbol::Book)
+                            .icon(crate::res::vectors::book.symbol())
                             .compact()
                             .action(move || {
                                 tools.set(false);
@@ -946,13 +946,13 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                     },
                 ),
                 button(res::str::test_tools())
-                    .icon(Symbol::Code)
+                    .icon(crate::res::vectors::chevron_left_forwardslash_chevron_right.symbol())
                     .icon_only()
                     .compact()
                     .action(move || tools.set(!tools.get_untracked()))
                     .id(tab_widget_id!(tab_number, webview_tools, webview_tools_tab)),
                 button(res::str::browser_settings())
-                    .icon(Symbol::Settings)
+                    .icon(crate::res::vectors::gearshape.symbol())
                     .icon_only()
                     .compact()
                     .action(|| {
@@ -978,7 +978,7 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                     ))
                     .grow(Dimension::Width),
                 button(res::str::go())
-                    .icon(Symbol::Forward)
+                    .icon(crate::res::vectors::chevron_forward.symbol())
                     .icon_only()
                     .compact()
                     .action(move || browser.navigate())
@@ -1004,7 +1004,7 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                         res::str::copy_link().format()
                     }
                 })
-                .icon(Symbol::Share)
+                .icon(crate::res::vectors::square_and_arrow_up.symbol())
                 .icon_only()
                 .compact()
                 .enabled(move || browser.can_share())
@@ -1301,7 +1301,7 @@ fn browser_page(tabs: BrowserTabs, tab_key: String) -> impl Piece {
                         )),
                         row((
                             button(res::str::home_next())
-                                .icon(Symbol::Forward)
+                                .icon(crate::res::vectors::chevron_forward.symbol())
                                 .icon_only()
                                 .compact()
                                 .enabled(move || browser.source.get() == Source::Home)

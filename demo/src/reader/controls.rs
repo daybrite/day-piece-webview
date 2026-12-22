@@ -160,7 +160,7 @@ impl Lab {
                     .id(tab_widget_id!(tab, reader_panel, reader_panel_tab))
                     .grow(Dimension::Width),
                 button(res::str::reader_close())
-                    .icon(Symbol::Close)
+                    .icon(crate::res::vectors::xmark.symbol())
                     .icon_only()
                     .compact()
                     .action(move || self.panel.set(None))
@@ -269,7 +269,7 @@ impl Lab {
                     .grow(Dimension::Width)
                     .id(tab_widget_id!(tab, reader_query, reader_query_tab)),
                 button(res::str::reader_previous_match())
-                    .icon(Symbol::Back)
+                    .icon(crate::res::vectors::chevron_backward.symbol())
                     .icon_only()
                     .compact()
                     .enabled(available)
@@ -280,7 +280,7 @@ impl Lab {
                         reader_previous_match_tab
                     )),
                 button(res::str::reader_next_match())
-                    .icon(Symbol::Forward)
+                    .icon(crate::res::vectors::chevron_forward.symbol())
                     .icon_only()
                     .compact()
                     .enabled(available)
@@ -402,7 +402,7 @@ impl Lab {
         column((
             row((
                 button(res::str::reader_zoom_out())
-                    .icon(Symbol::ZoomOut)
+                    .icon(crate::res::vectors::minus_magnifyingglass.symbol())
                     .icon_only()
                     .enabled(move || zoom && self.zoom.get() > 50)
                     .action(move || self.zoom.update(|v| *v -= 10)),
@@ -410,7 +410,7 @@ impl Lab {
                     .enabled(zoom)
                     .action(move || self.zoom.set(100)),
                 button(res::str::reader_zoom_in())
-                    .icon(Symbol::ZoomIn)
+                    .icon(crate::res::vectors::plus_magnifyingglass.symbol())
                     .icon_only()
                     .enabled(move || zoom && self.zoom.get() < 200)
                     .action(move || self.zoom.update(|v| *v += 10))
