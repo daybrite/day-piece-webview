@@ -285,13 +285,13 @@ impl View {
         with_tree(|tree| {
             tree.replay(
                 node,
-                vec![DrawOp::Image {
+                &Rc::new(vec![DrawOp::Image {
                     image: bitmap.id(),
                     rect: Rect::new(0.0, 0.0, size.width, size.height),
                     opacity: 1.0,
                     source: None,
-                }],
-            )
+                }]),
+            );
         });
     }
     fn key(&self, event: &KeyEvent) {
